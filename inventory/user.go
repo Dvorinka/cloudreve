@@ -68,6 +68,8 @@ type (
 		GetActiveByID(ctx context.Context, id int) (*ent.User, error)
 		// SetStatus Set user to given status
 		SetStatus(ctx context.Context, u *ent.User, status user.Status) (*ent.User, error)
+		// Activate activates an unchanged pending registration.
+		Activate(ctx context.Context, u *ent.User) (*ent.User, error)
 		// LiftExpiredBan restores a banned user whose ban_expires has passed.
 		// It returns the (possibly updated) user; permanent bans are untouched.
 		LiftExpiredBan(ctx context.Context, u *ent.User) (*ent.User, error)
@@ -114,6 +116,8 @@ type (
 		SetPhone(ctx context.Context, u *ent.User, phone string) (*ent.User, error)
 		// UpdatePassword updates user password.
 		UpdatePassword(ctx context.Context, u *ent.User, newPassword string) (*ent.User, error)
+		// UpdateInactivePassword renews an unchanged pending registration.
+		UpdateInactivePassword(ctx context.Context, u *ent.User, newPassword string) (*ent.User, error)
 		// UpdateVault sets or clears the user's private-space credential and
 		// root folder ID. passwordDigest must be produced by DigestPassword;
 		// pass an empty digest and folderID 0 to disable the vault.
@@ -297,6 +301,18 @@ func (c *userClient) UpdateVault(ctx context.Context, u *ent.User, passwordDiges
 		stm = stm.SetVaultPassword(passwordDigest)
 	}
 	return stm.Save(ctx)
+}
+
+func (c *userClient) UpdateInactivePassword(ctx context.Context, u *ent.User, newPassword string) (*ent.User, error) {
+	digest, err := digestPassword(newPassword)
+	if err != nil {
+		return nil, err
+	}
+
+	return c.client.User.UpdateOneID(u.ID).
+		Where(user.StatusEQ(user.StatusInactive), user.EmailEQ(u.Email), user.PasswordEQ(u.Password)).
+		SetPassword(digest).
+		Save(ctx)
 }
 
 func (c *userClient) SetClient(newClient *ent.Client) TxOperator {
@@ -587,6 +603,13 @@ func (c *userClient) LiftExpiredBan(ctx context.Context, u *ent.User) (*ent.User
 	u.Status = user.StatusActive
 	u.BanExpires = nil
 	return u, nil
+}
+
+func (c *userClient) Activate(ctx context.Context, u *ent.User) (*ent.User, error) {
+	return c.client.User.UpdateOneID(u.ID).
+		Where(user.StatusEQ(user.StatusInactive), user.EmailEQ(u.Email), user.PasswordEQ(u.Password)).
+		SetStatus(user.StatusActive).
+		Save(ctx)
 }
 
 func (c *userClient) Create(ctx context.Context, args *NewUserArgs) (*ent.User, error) {
