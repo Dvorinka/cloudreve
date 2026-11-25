@@ -33,6 +33,8 @@ type stubSettingProvider struct {
 	setting.Provider
 }
 
+func (*stubSettingProvider) AuditLogEnabled(context.Context, int) bool { return false }
+
 // TestMasterRouteWiring verifies the master router mounts the core route
 // groups end-to-end — a renamed path or dropped middleware chain fails here.
 func TestMasterRouteWiring(t *testing.T) {
