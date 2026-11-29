@@ -29,6 +29,10 @@ type dedupSettingProvider struct {
 	scope string
 }
 
+func (p dedupSettingProvider) ExplorerDefaults(context.Context) *setting.ExplorerDefaults {
+	return &setting.ExplorerDefaults{}
+}
+
 func (p dedupSettingProvider) DBFS(context.Context) *setting.DBFS {
 	return &setting.DBFS{DedupScope: p.scope, MaxPageSize: 200, MaxRecursiveSearchedFolder: 100}
 }

@@ -30,6 +30,10 @@ type directLinkSettingProvider struct {
 	setting.Provider
 }
 
+func (directLinkSettingProvider) ExplorerDefaults(context.Context) *setting.ExplorerDefaults {
+	return &setting.ExplorerDefaults{}
+}
+
 func (directLinkSettingProvider) DBFS(context.Context) *setting.DBFS {
 	return &setting.DBFS{}
 }

@@ -58,7 +58,7 @@ export const builtInViewers = {
   model3d: "model3d",
 };
 
-function isPublicShareFile(file: FileResponse): boolean {
+export function isPublicShareFile(file: FileResponse): boolean {
   if (!file.path) {
     return false;
   }
@@ -88,11 +88,13 @@ export function openViewers(
     const onPublicShare = isPublicShareFile(file);
 
     // Try user preference — the server-synced map wins over the per-device
-    // localStorage copy so the choice follows the user across devices. A
-    // stale server entry (viewer removed site-wide) falls back to local.
-    // Public shares ignore it and use the built-in viewer.
-    if (!ignorePreference && !onPublicShare) {
-      const serverPreference = SessionManager.currentLoginOrNull()?.user?.preferred_viewers?.[ext];
+    // localStorage copy so the choice follows the user across devices. Share
+    // pages first consult the share-specific map, then the general map.
+    if (!ignorePreference) {
+      const user = SessionManager.currentLoginOrNull()?.user;
+      const serverPreference = onPublicShare
+        ? user?.preferred_share_viewers?.[ext] ?? user?.preferred_viewers?.[ext]
+        : user?.preferred_viewers?.[ext];
       const localPreference = SessionManager.get(`${UserSettings.OpenWithPrefix}${ext}`);
       const userPreference = [serverPreference, localPreference].find((id) => id && ViewersByID[id]);
       if (userPreference) {
@@ -103,9 +105,14 @@ export function openViewers(
 
     const viewerOptions = Viewers[ext];
 
-    // Public share visitors get the built-in viewer. The Open with dialog
-    // (Google Docs, Office, Photopea, …) is an extra choice they do not need.
-    if (!ignorePreference && onPublicShare && viewerOptions?.length) {
+    // Public share visitors normally get the built-in viewer. Operators can
+    // opt into applying the site-wide default viewer mapping to shares.
+    if (
+      !ignorePreference &&
+      onPublicShare &&
+      viewerOptions?.length &&
+      !explorer?.config?.share_use_default_viewer_mapping
+    ) {
       const predefined = viewerOptions.find((viewer) => viewer.type === ViewerType.builtin) ?? viewerOptions[0];
       dispatch(openViewer(file, predefined, entitySize, preferredVersion));
       return;

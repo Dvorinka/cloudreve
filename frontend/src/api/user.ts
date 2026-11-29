@@ -28,6 +28,7 @@ export interface User {
   share_links_in_profile?: ShareLinksInProfileLevel;
   share_default_private?: boolean;
   preferred_viewers?: Record<string, string>;
+  preferred_share_viewers?: Record<string, string>;
 }
 export interface Group {
   id: string;
@@ -147,6 +148,11 @@ export interface UserSettings {
   share_links_in_profile: ShareLinksInProfileLevel;
   share_default_private?: boolean;
   preferred_viewers?: Record<string, string>;
+  preferred_share_viewers?: Record<string, string>;
+  explorer_order?: string;
+  explorer_order_direction?: string;
+  explorer_layout?: string;
+  explorer_page_size?: number;
   trash_retention?: number;
   preferred_policy?: string;
   oauth_grants?: OAuthGrant[];
@@ -186,6 +192,12 @@ export interface PatchUserSetting {
   // Tri-state: "true" / "false" / "" (inherit the site default).
   share_default_private?: string;
   preferred_viewers?: Record<string, string>;
+  preferred_share_viewers?: Record<string, string>;
+  // Empty/zero values inherit the site explorer defaults.
+  explorer_order?: string;
+  explorer_order_direction?: string;
+  explorer_layout?: string;
+  explorer_page_size?: number;
   // Trash retention override in seconds; 0 inherits the group setting.
   trash_retention?: number;
   // Preferred storage policy hash ID; "" inherits the group default.

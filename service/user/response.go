@@ -36,6 +36,11 @@ type UserSettings struct {
 	ShareLinksInProfile     string            `json:"share_links_in_profile"`
 	ShareDefaultPrivate     *bool             `json:"share_default_private,omitempty"`
 	PreferredViewers        map[string]string `json:"preferred_viewers,omitempty"`
+	PreferredShareViewers   map[string]string `json:"preferred_share_viewers,omitempty"`
+	ExplorerOrder           string            `json:"explorer_order,omitempty"`
+	ExplorerOrderDirection  string            `json:"explorer_order_direction,omitempty"`
+	ExplorerLayout          string            `json:"explorer_layout,omitempty"`
+	ExplorerPageSize        int               `json:"explorer_page_size,omitempty"`
 	TrashRetention          int               `json:"trash_retention,omitempty"`
 	PreferredPolicy         string            `json:"preferred_policy,omitempty"`
 	OAuthGrants             []OauthGrant      `json:"oauth_grants,omitempty"`
@@ -71,11 +76,16 @@ func BuildUserSettings(u *ent.User, passkeys []*ent.Passkey, parser *uaparser.Pa
 		Passkeys: lo.Map(passkeys, func(item *ent.Passkey, index int) Passkey {
 			return BuildPasskey(item)
 		}),
-		DisableViewSync:     u.Settings.DisableViewSync,
-		ShareLinksInProfile: string(u.Settings.ShareLinksInProfile),
-		ShareDefaultPrivate: u.Settings.ShareDefaultPrivate,
-		PreferredViewers:    u.Settings.PreferredViewers,
-		TrashRetention:      u.Settings.TrashRetention,
+		DisableViewSync:        u.Settings.DisableViewSync,
+		ShareLinksInProfile:    string(u.Settings.ShareLinksInProfile),
+		ShareDefaultPrivate:    u.Settings.ShareDefaultPrivate,
+		PreferredViewers:       u.Settings.PreferredViewers,
+		PreferredShareViewers:  u.Settings.PreferredShareViewers,
+		ExplorerOrder:          u.Settings.ExplorerOrder,
+		ExplorerOrderDirection: u.Settings.ExplorerOrderDirection,
+		ExplorerLayout:         u.Settings.ExplorerLayout,
+		ExplorerPageSize:       u.Settings.ExplorerPageSize,
+		TrashRetention:         u.Settings.TrashRetention,
 		OAuthGrants: lo.Map(grants, func(item *ent.OAuthGrant, index int) OauthGrant {
 			return BuildOauthGrant(item)
 		}),
@@ -167,6 +177,8 @@ type User struct {
 	ShareDefaultPrivate *bool `json:"share_default_private,omitempty"`
 	// PreferredViewers maps file extensions to viewer IDs ("always open with").
 	PreferredViewers map[string]string `json:"preferred_viewers,omitempty"`
+	// PreferredShareViewers applies only while browsing share links.
+	PreferredShareViewers map[string]string `json:"preferred_share_viewers,omitempty"`
 }
 
 type Group struct {
@@ -215,21 +227,22 @@ func BuildUser(user *ent.User, idEncoder hashid.Encoder) User {
 		user.Settings = &types.UserSetting{}
 	}
 	return User{
-		ID:                  hashid.EncodeUserID(idEncoder, user.ID),
-		Email:               user.Email,
-		Nickname:            user.Nick,
-		Status:              user.Status,
-		Avatar:              user.Avatar,
-		CreatedAt:           user.CreatedAt,
-		PreferredTheme:      user.Settings.PreferredTheme,
-		Anonymous:           user.ID == 0,
-		Group:               BuildGroup(inventory.EffectiveGroup(user), idEncoder),
-		Pined:               user.Settings.Pined,
-		Language:            user.Settings.Language,
-		DisableViewSync:     user.Settings.DisableViewSync,
-		ShareLinksInProfile: user.Settings.ShareLinksInProfile,
-		ShareDefaultPrivate: user.Settings.ShareDefaultPrivate,
-		PreferredViewers:    user.Settings.PreferredViewers,
+		ID:                    hashid.EncodeUserID(idEncoder, user.ID),
+		Email:                 user.Email,
+		Nickname:              user.Nick,
+		Status:                user.Status,
+		Avatar:                user.Avatar,
+		CreatedAt:             user.CreatedAt,
+		PreferredTheme:        user.Settings.PreferredTheme,
+		Anonymous:             user.ID == 0,
+		Group:                 BuildGroup(inventory.EffectiveGroup(user), idEncoder),
+		Pined:                 user.Settings.Pined,
+		Language:              user.Settings.Language,
+		DisableViewSync:       user.Settings.DisableViewSync,
+		ShareLinksInProfile:   user.Settings.ShareLinksInProfile,
+		ShareDefaultPrivate:   user.Settings.ShareDefaultPrivate,
+		PreferredViewers:      user.Settings.PreferredViewers,
+		PreferredShareViewers: user.Settings.PreferredShareViewers,
 	}
 }
 

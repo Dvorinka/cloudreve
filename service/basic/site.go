@@ -81,19 +81,20 @@ type SiteConfig struct {
 	AllowSelectNode bool       `json:"allow_select_node,omitempty"`
 
 	// Explorer section
-	Icons                string                     `json:"icons,omitempty"`
-	EmojiPreset          string                     `json:"emoji_preset,omitempty"`
-	MapProvider          setting.MapProvider        `json:"map_provider,omitempty"`
-	GoogleMapTileType    setting.MapGoogleTileType  `json:"google_map_tile_type,omitempty"`
-	MapboxAK             string                     `json:"mapbox_ak,omitempty"`
-	FileViewers          []types.ViewerGroup        `json:"file_viewers,omitempty"`
-	DefaultViewerMapping types.DefaultViewerMapping `json:"default_viewer_mapping,omitempty"`
-	MaxBatchSize         int                        `json:"max_batch_size,omitempty"`
-	ThumbnailWidth       int                        `json:"thumbnail_width,omitempty"`
-	ThumbnailHeight      int                        `json:"thumbnail_height,omitempty"`
-	CustomProps          []types.CustomProps        `json:"custom_props,omitempty"`
-	ShowEncryptionStatus bool                       `json:"show_encryption_status,omitempty"`
-	FullTextSearch       bool                       `json:"full_text_search,omitempty"`
+	Icons                        string                     `json:"icons,omitempty"`
+	EmojiPreset                  string                     `json:"emoji_preset,omitempty"`
+	MapProvider                  setting.MapProvider        `json:"map_provider,omitempty"`
+	GoogleMapTileType            setting.MapGoogleTileType  `json:"google_map_tile_type,omitempty"`
+	MapboxAK                     string                     `json:"mapbox_ak,omitempty"`
+	FileViewers                  []types.ViewerGroup        `json:"file_viewers,omitempty"`
+	DefaultViewerMapping         types.DefaultViewerMapping `json:"default_viewer_mapping,omitempty"`
+	MaxBatchSize                 int                        `json:"max_batch_size,omitempty"`
+	ThumbnailWidth               int                        `json:"thumbnail_width,omitempty"`
+	ThumbnailHeight              int                        `json:"thumbnail_height,omitempty"`
+	CustomProps                  []types.CustomProps        `json:"custom_props,omitempty"`
+	ShareUseDefaultViewerMapping bool                       `json:"share_use_default_viewer_mapping,omitempty"`
+	ShowEncryptionStatus         bool                       `json:"show_encryption_status,omitempty"`
+	FullTextSearch               bool                       `json:"full_text_search,omitempty"`
 	// RemoteDownloadProviders lists distinct downloader providers offered by
 	// active remote-download-capable nodes, so clients can let users pick
 	// between e.g. Aria2 and qBittorrent per download.
@@ -269,37 +270,39 @@ func (s *GetSettingService) GetSiteConfig(c *gin.Context) (*SiteConfig, error) {
 	customNavItems := visibleCustomNavItems(settings.CustomNavItems(c), u == nil || inventory.IsAnonymousUser(u))
 	customHTML := settings.CustomHTML(c)
 	shareDefaults := settings.ShareDefaults(c)
+	explorerDefaults := settings.ExplorerDefaults(c)
 	paymentCfg := settings.Payment(c)
 	taskNodes, allowSelect := taskNodesForUser(c, dep, u)
 	return &SiteConfig{
-		InstanceID:                 siteBasic.ID,
-		SiteName:                   siteBasic.Name,
-		Themes:                     themes.Themes,
-		DefaultTheme:               themes.DefaultTheme,
-		User:                       &userRes,
-		Logo:                       logo.Normal,
-		LogoLight:                  logo.Light,
-		CaptchaType:                settings.CaptchaType(c),
-		TCaptchaAppID:              settings.TcCaptcha(c).AppID,
-		TurnstileSiteID:            settings.TurnstileCaptcha(c).Key,
-		ReCaptchaKey:               reCaptcha.Key,
-		CapInstanceURL:             capCaptcha.InstanceURL,
-		CapSiteKey:                 capCaptcha.SiteKey,
-		CapAssetServer:             capCaptcha.AssetServer,
-		AppPromotion:               appSetting.Promotion,
-		ShopNav:                    settings.ShopNavEnabled(c),
-		CustomNavItems:             customNavItems,
-		CustomHTML:                 customHTML,
-		ShareDefaultPrivate:        shareDefaults.PrivateByDefault,
-		DefaultShareLinksInProfile: string(shareDefaults.LinksInProfile),
-		DownloadCDNRoutes:          settings.DownloadCDNRoutes(c),
-		DownloadCDNShuffle:         settings.DownloadCDNShuffle(c),
-		AbuseCaptcha:               settings.AbuseCaptchaEnabled(c),
-		PaymentEnabled:             paymentCfg.Enabled && paymentCfg.SecretKey != "",
-		PaymentCurrency:            paymentCfg.Currency,
-		UploadDedup:                settings.DBFS(c).DedupScope != "off",
-		TaskNodes:                  taskNodes,
-		AllowSelectNode:            allowSelect,
+		InstanceID:                   siteBasic.ID,
+		SiteName:                     siteBasic.Name,
+		Themes:                       themes.Themes,
+		DefaultTheme:                 themes.DefaultTheme,
+		User:                         &userRes,
+		Logo:                         logo.Normal,
+		LogoLight:                    logo.Light,
+		CaptchaType:                  settings.CaptchaType(c),
+		TCaptchaAppID:                settings.TcCaptcha(c).AppID,
+		TurnstileSiteID:              settings.TurnstileCaptcha(c).Key,
+		ReCaptchaKey:                 reCaptcha.Key,
+		CapInstanceURL:               capCaptcha.InstanceURL,
+		CapSiteKey:                   capCaptcha.SiteKey,
+		CapAssetServer:               capCaptcha.AssetServer,
+		AppPromotion:                 appSetting.Promotion,
+		ShopNav:                      settings.ShopNavEnabled(c),
+		CustomNavItems:               customNavItems,
+		CustomHTML:                   customHTML,
+		ShareDefaultPrivate:          shareDefaults.PrivateByDefault,
+		DefaultShareLinksInProfile:   string(shareDefaults.LinksInProfile),
+		ShareUseDefaultViewerMapping: explorerDefaults.ShareUseDefaultViewerMapping,
+		DownloadCDNRoutes:            settings.DownloadCDNRoutes(c),
+		DownloadCDNShuffle:           settings.DownloadCDNShuffle(c),
+		AbuseCaptcha:                 settings.AbuseCaptchaEnabled(c),
+		PaymentEnabled:               paymentCfg.Enabled && paymentCfg.SecretKey != "",
+		PaymentCurrency:              paymentCfg.Currency,
+		UploadDedup:                  settings.DBFS(c).DedupScope != "off",
+		TaskNodes:                    taskNodes,
+		AllowSelectNode:              allowSelect,
 	}, nil
 }
 

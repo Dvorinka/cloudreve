@@ -18,7 +18,7 @@ import { Viewer, ViewerType } from "../../../api/explorer.ts";
 import { closeViewerSelector } from "../../../redux/globalStateSlice.ts";
 import { useAppDispatch, useAppSelector } from "../../../redux/hooks.ts";
 import { ViewersByID } from "../../../redux/siteConfigSlice.ts";
-import { builtInViewers, openViewer } from "../../../redux/thunks/viewer.ts";
+import { builtInViewers, isPublicShareFile, openViewer } from "../../../redux/thunks/viewer.ts";
 import SessionManager, { UserSettings } from "../../../session";
 import { fileExtension } from "../../../util";
 import AutoHeight from "../../Common/AutoHeight.tsx";
@@ -137,9 +137,11 @@ const OpenWith = () => {
       // 401s into a login prompt. Anonymous "Always" still persists locally.
       const user = SessionManager.currentLoginOrNull()?.user;
       if (user && viewerId) {
-        const merged = { ...(user.preferred_viewers ?? {}), [ext]: viewerId };
-        dispatch(sendUpdateUserSetting({ preferred_viewers: merged }))
-          .then(() => SessionManager.updateUserIfExist({ ...user, preferred_viewers: merged }))
+        const shareFile = selectorState.file ? isPublicShareFile(selectorState.file) : false;
+        const key = shareFile ? "preferred_share_viewers" : "preferred_viewers";
+        const merged = { ...(user[key] ?? {}), [ext]: viewerId };
+        dispatch(sendUpdateUserSetting({ [key]: merged }))
+          .then(() => SessionManager.updateUserIfExist({ ...user, [key]: merged }))
           .catch(() => {});
       }
     }
