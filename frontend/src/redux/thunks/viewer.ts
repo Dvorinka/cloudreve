@@ -95,8 +95,11 @@ export function openViewers(
       const serverPreference = onPublicShare
         ? user?.preferred_share_viewers?.[ext] ?? user?.preferred_viewers?.[ext]
         : user?.preferred_viewers?.[ext];
-      const localPreference = SessionManager.get(`${UserSettings.OpenWithPrefix}${ext}`);
-      const userPreference = [serverPreference, localPreference].find((id) => id && ViewersByID[id]);
+      const shareLocal = onPublicShare ? SessionManager.get(`${UserSettings.ShareOpenWithPrefix}${ext}`) : undefined;
+      const localPreference = shareLocal ?? SessionManager.get(`${UserSettings.OpenWithPrefix}${ext}`);
+      const supportsExtension = (id: unknown): id is string =>
+        typeof id === "string" && !!ViewersByID[id] && (Viewers[ext] ?? []).some((viewer) => viewer.id === id);
+      const userPreference = [serverPreference, localPreference].find(supportsExtension);
       if (userPreference) {
         dispatch(openViewer(file, ViewersByID[userPreference], entitySize, preferredVersion));
         return;
@@ -124,7 +127,12 @@ export function openViewers(
     }
 
     const globalDefaultViewer = explorer?.config?.default_viewer_mapping?.[ext];
-    if (!ignorePreference && globalDefaultViewer && ViewersByID[globalDefaultViewer]) {
+    if (
+      !ignorePreference &&
+      globalDefaultViewer &&
+      ViewersByID[globalDefaultViewer] &&
+      (Viewers[ext] ?? []).some((viewer) => viewer.id === globalDefaultViewer)
+    ) {
       dispatch(openViewer(file, ViewersByID[globalDefaultViewer], entitySize, preferredVersion));
       return;
     }

@@ -484,6 +484,9 @@ func (s *PatchUserSetting) Patch(c *gin.Context) error {
 		saveSetting = true
 	}
 	if s.ExplorerPageSize != nil {
+		if *s.ExplorerPageSize != 0 && *s.ExplorerPageSize < 50 {
+			return serializer.NewError(serializer.CodeParamErr, "Explorer page size must be 0 or at least 50", nil)
+		}
 		u.Settings.ExplorerPageSize = *s.ExplorerPageSize
 		saveSetting = true
 	}

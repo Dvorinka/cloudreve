@@ -222,3 +222,34 @@ func TestParseAcceptLanguage(t *testing.T) {
 	require.Equal(t, "en-US", ParseAcceptLanguage("en-US;q=0.7"))
 	require.Equal(t, "", ParseAcceptLanguage(""))
 }
+
+func TestExplorerDefaultsValidation(t *testing.T) {
+	ctx := context.Background()
+	p := NewProvider(stubAdapter{
+		"default_explorer_order":           "size",
+		"default_explorer_order_direction": "desc",
+		"default_explorer_layout":          "list",
+		"default_explorer_page_size":       "200",
+		"default_share_order":              "created_at",
+		"default_share_order_direction":    "asc",
+		"share_use_default_viewer_mapping": "1",
+	})
+	require.Equal(t, &ExplorerDefaults{
+		Order:                        "size",
+		OrderDirection:               "desc",
+		Layout:                       "list",
+		PageSize:                     200,
+		ShareOrder:                   "created_at",
+		ShareOrderDirection:          "asc",
+		ShareUseDefaultViewerMapping: true,
+	}, p.ExplorerDefaults(ctx))
+
+	p = NewProvider(stubAdapter{
+		"default_explorer_order":           "bogus",
+		"default_explorer_order_direction": "sideways",
+		"default_explorer_layout":          "mosaic",
+		"default_share_order":              "bogus",
+		"default_share_order_direction":    "sideways",
+	})
+	require.Equal(t, &ExplorerDefaults{}, p.ExplorerDefaults(ctx))
+}

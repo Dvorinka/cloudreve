@@ -57,7 +57,7 @@ const SiteInformation = () => {
             </SettingForm>
             <SettingForm title={t("settings.siteURL")} lgWidth={5}>
               <FormControl fullWidth>
-                <SiteURLInput urls={values.siteURL} onChange={(v) => setSettings({ siteURL: v })} />
+                <SiteURLInput urls={values.siteURL ?? ""} onChange={(v) => setSettings({ siteURL: v })} />
               </FormControl>
             </SettingForm>
             <SettingForm title={t("settings.downloadCdnRoutes")} lgWidth={5}>

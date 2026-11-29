@@ -265,6 +265,13 @@ func (f *DBFS) List(ctx context.Context, path *fs.URI, opts ...fs.Option) (fs.Fi
 	orderBy := ""
 
 	view := navigator.GetView(ctx, parent)
+	if view != nil {
+		// GetView can return the live model Props.View pointer; copy before
+		// applying request-scoped overrides so they never leak into the
+		// cached file model.
+		viewCopy := *view
+		view = &viewCopy
+	}
 	if view != nil && (path.FileSystem() == constants.FileSystemMy || path.FileSystem() == constants.FileSystemShare) && !parent.hasCustomView() {
 		applyExplorerViewDefaults(ctx, f.settingClient, f.user, view, path.FileSystem() == constants.FileSystemShare)
 	}
