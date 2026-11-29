@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -212,9 +214,15 @@ type (
 
 var (
 	preprocessors = map[string]SettingPreProcessor{
-		"siteURL":      siteUrlPreProcessor,
-		"mime_mapping": mimeMappingPreProcessor,
-		"secret_key":   secretKeyPreProcessor,
+		"siteURL":                          siteUrlPreProcessor,
+		"mime_mapping":                     mimeMappingPreProcessor,
+		"secret_key":                       secretKeyPreProcessor,
+		"default_share_order_direction":    explorerDefaultsPreProcessor,
+		"default_share_order":              explorerDefaultsPreProcessor,
+		"default_explorer_page_size":       explorerDefaultsPreProcessor,
+		"default_explorer_layout":          explorerDefaultsPreProcessor,
+		"default_explorer_order_direction": explorerDefaultsPreProcessor,
+		"default_explorer_order":           explorerDefaultsPreProcessor,
 	}
 	postprocessors = map[string]SettingPostProcessor{
 		"mime_mapping":                               mimeMappingPostProcessor,
@@ -297,14 +305,14 @@ func (s *SetSettingService) SetSetting(c *gin.Context) (map[string]string, error
 	allPostprocessors := make(map[string]SettingPostProcessor)
 	for k, _ := range s.Settings {
 		if preprocessor, ok := preprocessors[k]; ok {
-			fnName := reflect.TypeOf(preprocessor).Name()
+			fnName := settingProcessorName(preprocessor)
 			if _, ok := allPreprocessors[fnName]; !ok {
 				allPreprocessors[fnName] = preprocessor
 			}
 		}
 
 		if postprocessor, ok := postprocessors[k]; ok {
-			fnName := reflect.TypeOf(postprocessor).Name()
+			fnName := settingProcessorName(postprocessor)
 			if _, ok := allPostprocessors[fnName]; !ok {
 				allPostprocessors[fnName] = postprocessor
 			}
@@ -346,6 +354,43 @@ func (s *SetSettingService) SetSetting(c *gin.Context) (map[string]string, error
 	}
 
 	return s.Settings, nil
+}
+
+// settingProcessorName returns a stable function name for deduplicating
+// preprocessors. reflect.TypeOf(func).Name() is empty for function types,
+// which previously collapsed every processor into one map entry.
+func settingProcessorName(fn any) string {
+	name := runtime.FuncForPC(reflect.ValueOf(fn).Pointer()).Name()
+	if name == "" {
+		return fmt.Sprintf("%T", fn)
+	}
+	return name
+}
+
+func explorerDefaultsPreProcessor(ctx context.Context, settings map[string]string) error {
+	validOrder := map[string]bool{"": true, "name": true, "size": true, "updated_at": true, "created_at": true}
+	validDirection := map[string]bool{"": true, "asc": true, "desc": true}
+	validLayout := map[string]bool{"": true, "grid": true, "list": true, "gallery": true}
+	for _, key := range []string{"default_explorer_order", "default_share_order"} {
+		if v, ok := settings[key]; ok && !validOrder[v] {
+			return fmt.Errorf("invalid explorer order %q", v)
+		}
+	}
+	for _, key := range []string{"default_explorer_order_direction", "default_share_order_direction"} {
+		if v, ok := settings[key]; ok && !validDirection[v] {
+			return fmt.Errorf("invalid explorer order direction %q", v)
+		}
+	}
+	if v, ok := settings["default_explorer_layout"]; ok && !validLayout[v] {
+		return fmt.Errorf("invalid explorer layout %q", v)
+	}
+	if v, ok := settings["default_explorer_page_size"]; ok && v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 || n > 1000 || (n > 0 && n < 50) {
+			return fmt.Errorf("invalid explorer page size %q", v)
+		}
+	}
+	return nil
 }
 
 func siteUrlPreProcessor(ctx context.Context, settings map[string]string) error {

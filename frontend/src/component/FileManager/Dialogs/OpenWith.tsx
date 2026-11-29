@@ -131,13 +131,13 @@ const OpenWith = () => {
 
     if (always) {
       const viewerId = viewer?.id ?? selectedViewer?.id;
-      SessionManager.set(UserSettings.OpenWithPrefix + ext, viewerId);
+      const shareFile = selectorState.file ? isPublicShareFile(selectorState.file) : false;
+      SessionManager.set((shareFile ? UserSettings.ShareOpenWithPrefix : UserSettings.OpenWithPrefix) + ext, viewerId);
       // Sync to the account only for real logins — currentUser() also returns
       // the anonymous share-session user, and an unauthenticated PATCH here
       // 401s into a login prompt. Anonymous "Always" still persists locally.
       const user = SessionManager.currentLoginOrNull()?.user;
       if (user && viewerId) {
-        const shareFile = selectorState.file ? isPublicShareFile(selectorState.file) : false;
         const key = shareFile ? "preferred_share_viewers" : "preferred_viewers";
         const merged = { ...(user[key] ?? {}), [ext]: viewerId };
         dispatch(sendUpdateUserSetting({ [key]: merged }))

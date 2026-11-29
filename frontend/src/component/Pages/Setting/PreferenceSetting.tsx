@@ -282,6 +282,7 @@ const PreferenceSetting = ({ setting, setSetting }: PreferenceSettingProps) => {
         if (session?.user) {
           SessionManager.updateUserIfExist({ ...session.user, preferred_share_viewers: next });
         }
+        SessionManager.set(UserSettings.ShareOpenWithPrefix + ext, undefined);
       })
       .finally(() => setLoading(false));
   };
