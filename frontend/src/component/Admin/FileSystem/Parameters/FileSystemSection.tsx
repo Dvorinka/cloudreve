@@ -312,6 +312,117 @@ const FileSystemSection = () => {
             </FormControl>
           </SettingForm>
         </Collapse>
+        {[
+          ["default_explorer_order", t("settings.defaultExplorerOrder", { defaultValue: "Default explorer sort" })],
+          ["default_share_order", t("settings.defaultShareOrder", { defaultValue: "Default share sort" })],
+        ].map(([key, title]) => (
+          <SettingForm title={title} lgWidth={5} key={key}>
+            <FormControl fullWidth>
+              <DenseSelect value={values[key] ?? ""} onChange={(e) => setSettings({ [key]: e.target.value as string })}>
+                <SquareMenuItem value="">
+                  <ListItemText slotProps={{ primary: { variant: "body2" } }}>
+                    {t("settings.systemDefault", { defaultValue: "System default" })}
+                  </ListItemText>
+                </SquareMenuItem>
+                {[
+                  ["name", t("settings.orderName", { defaultValue: "Name" })],
+                  ["size", t("settings.orderSize", { defaultValue: "Size" })],
+                  ["updated_at", t("settings.orderUpdatedAt", { defaultValue: "Modified time" })],
+                  ["created_at", t("settings.orderCreatedAt", { defaultValue: "Created time" })],
+                ].map(([value, label]) => (
+                  <SquareMenuItem key={value} value={value}>
+                    <ListItemText slotProps={{ primary: { variant: "body2" } }}>{label}</ListItemText>
+                  </SquareMenuItem>
+                ))}
+              </DenseSelect>
+              <NoMarginHelperText>
+                {key === "default_share_order"
+                  ? t("settings.defaultShareOrderDes", {
+                      defaultValue: "Applied to public share listings unless a visitor or folder overrides it.",
+                    })
+                  : t("settings.defaultExplorerOrderDes", {
+                      defaultValue: "Applied to file listings unless a user or folder overrides it.",
+                    })}
+              </NoMarginHelperText>
+            </FormControl>
+          </SettingForm>
+        ))}
+        {[
+          [
+            "default_explorer_order_direction",
+            t("settings.defaultExplorerDirection", { defaultValue: "Explorer sort direction" }),
+          ],
+          [
+            "default_share_order_direction",
+            t("settings.defaultShareDirection", { defaultValue: "Share sort direction" }),
+          ],
+        ].map(([key, title]) => (
+          <SettingForm title={title} lgWidth={5} key={key}>
+            <FormControl fullWidth>
+              <DenseSelect value={values[key] ?? ""} onChange={(e) => setSettings({ [key]: e.target.value as string })}>
+                <SquareMenuItem value="">
+                  <ListItemText slotProps={{ primary: { variant: "body2" } }}>
+                    {t("settings.systemDefault", { defaultValue: "System default" })}
+                  </ListItemText>
+                </SquareMenuItem>
+                <SquareMenuItem value="asc">
+                  <ListItemText slotProps={{ primary: { variant: "body2" } }}>
+                    {t("settings.ascending", { defaultValue: "Ascending" })}
+                  </ListItemText>
+                </SquareMenuItem>
+                <SquareMenuItem value="desc">
+                  <ListItemText slotProps={{ primary: { variant: "body2" } }}>
+                    {t("settings.descending", { defaultValue: "Descending" })}
+                  </ListItemText>
+                </SquareMenuItem>
+              </DenseSelect>
+            </FormControl>
+          </SettingForm>
+        ))}
+        <SettingForm
+          title={t("settings.defaultExplorerLayout", { defaultValue: "Default explorer layout" })}
+          lgWidth={5}
+        >
+          <FormControl fullWidth>
+            <DenseSelect
+              value={values.default_explorer_layout ?? ""}
+              onChange={(e) => setSettings({ default_explorer_layout: e.target.value as string })}
+            >
+              <SquareMenuItem value="">
+                <ListItemText slotProps={{ primary: { variant: "body2" } }}>
+                  {t("settings.systemDefault", { defaultValue: "System default" })}
+                </ListItemText>
+              </SquareMenuItem>
+              {[
+                ["grid", t("settings.layoutGrid", { defaultValue: "Grid" })],
+                ["list", t("settings.layoutList", { defaultValue: "List" })],
+                ["gallery", t("settings.layoutGallery", { defaultValue: "Gallery" })],
+              ].map(([value, label]) => (
+                <SquareMenuItem key={value} value={value}>
+                  <ListItemText slotProps={{ primary: { variant: "body2" } }}>{label}</ListItemText>
+                </SquareMenuItem>
+              ))}
+            </DenseSelect>
+          </FormControl>
+        </SettingForm>
+        <SettingForm
+          title={t("settings.defaultExplorerPageSize", { defaultValue: "Default explorer page size" })}
+          lgWidth={5}
+        >
+          <FormControl>
+            <DenseFilledTextField
+              type="number"
+              inputProps={{ min: 0, max: 1000, step: 1 }}
+              value={values.default_explorer_page_size ?? ""}
+              onChange={(e) => setSettings({ default_explorer_page_size: e.target.value })}
+            />
+            <NoMarginHelperText>
+              {t("settings.defaultExplorerPageSizeDes", {
+                defaultValue: "0 or empty uses the built-in default. Accepted range: 50–1000.",
+              })}
+            </NoMarginHelperText>
+          </FormControl>
+        </SettingForm>
         <SettingForm title={t("settings.mimeMapping")} lgWidth={5}>
           <FormControl fullWidth>
             <DenseFilledTextField

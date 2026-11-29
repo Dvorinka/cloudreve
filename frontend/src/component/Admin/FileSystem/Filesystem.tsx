@@ -89,6 +89,12 @@ const FileSystem = () => {
                     "public_resource_maxage",
                     "use_cursor_pagination",
                     "max_page_size",
+                    "default_explorer_order",
+                    "default_explorer_order_direction",
+                    "default_explorer_layout",
+                    "default_explorer_page_size",
+                    "default_share_order",
+                    "default_share_order_direction",
                     "max_recursive_searched_folder",
                     "max_batched_file",
                     "map_provider",
@@ -146,7 +152,7 @@ const FileSystem = () => {
                 </SettingsWrapper>
               )}
               {tab === SettingsPageTab.FileApp && (
-                <SettingsWrapper settings={["file_viewers", "viewer_default_apps"]}>
+                <SettingsWrapper settings={["file_viewers", "viewer_default_apps", "share_use_default_viewer_mapping"]}>
                   <ViewerSetting />
                 </SettingsWrapper>
               )}

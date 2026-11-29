@@ -1,4 +1,4 @@
-import { Box, Grow, styled, Button } from "@mui/material";
+import { Alert, Box, Grow, styled, Button } from "@mui/material";
 import * as React from "react";
 import { createContext, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -80,6 +80,8 @@ const SettingsWrapper = ({ settings, children }: SettingsWrapperProps) => {
     [key: string]: string;
   }>({});
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [reloadIndex, setReloadIndex] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const setSettings = (settings: { [key: string]: string }) => {
     setModifiedValues((prev) => ({ ...prev, ...settings }));
@@ -100,11 +102,15 @@ const SettingsWrapper = ({ settings, children }: SettingsWrapperProps) => {
       .then((res) => {
         setValues(res);
         setModifiedValues(res);
+        setLoadError(false);
+      })
+      .catch(() => {
+        setLoadError(true);
       })
       .finally(() => {
         setLoading(false);
       });
-  }, [settings]);
+  }, [settings, reloadIndex]);
 
   const revert = () => {
     setModifiedValues(values);
@@ -168,7 +174,19 @@ const SettingsWrapper = ({ settings, children }: SettingsWrapperProps) => {
                 <FacebookCircularProgress />
               </Box>
             )}
-            {!loading && (
+            {!loading && loadError && (
+              <Alert
+                severity="error"
+                action={
+                  <Button color="inherit" size="small" onClick={() => setReloadIndex((v) => v + 1)}>
+                    {_t("settings.retry", { defaultValue: "Retry" })}
+                  </Button>
+                }
+              >
+                {_t("settings.loadFailed", { defaultValue: "Failed to load settings." })}
+              </Alert>
+            )}
+            {!loading && !loadError && (
               <Box>
                 {children}
                 <SavingFloat in={showSaveButton} submitting={submitting} revert={revert} submit={submit} />

@@ -24,6 +24,15 @@ type (
 		// viewer IDs chosen via "always open with". Synced server-side so the
 		// preference follows the user across devices.
 		PreferredViewers map[string]string `json:"preferred_viewers,omitempty"`
+		// PreferredShareViewers is the share-page-specific extension to viewer
+		// mapping. It takes precedence over PreferredViewers while browsing a share.
+		PreferredShareViewers map[string]string `json:"preferred_share_viewers,omitempty"`
+		// Explorer defaults act as the user-level fallback before folder-specific
+		// view settings. Empty values inherit the site defaults.
+		ExplorerOrder          string `json:"explorer_order,omitempty"`
+		ExplorerOrderDirection string `json:"explorer_order_direction,omitempty"`
+		ExplorerLayout         string `json:"explorer_layout,omitempty"`
+		ExplorerPageSize       int    `json:"explorer_page_size,omitempty"`
 		// TrashRetention overrides the group's trash retention in seconds.
 		// 0 means inherit the group setting. Applied when a file is moved to
 		// trash — already-trashed files keep their original expiry.

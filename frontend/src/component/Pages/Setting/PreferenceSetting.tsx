@@ -266,6 +266,37 @@ const PreferenceSetting = ({ setting, setSetting }: PreferenceSettingProps) => {
       .finally(() => setLoading(false));
   };
 
+  const preferredShareViewerEntries = useMemo(
+    () => Object.entries(setting.preferred_share_viewers ?? {}),
+    [setting.preferred_share_viewers],
+  );
+
+  const removePreferredShareViewer = (ext: string) => {
+    const next = { ...(setting.preferred_share_viewers ?? {}) };
+    delete next[ext];
+    setSetting({ ...setting, preferred_share_viewers: next });
+    setLoading(true);
+    dispatch(sendUpdateUserSetting({ preferred_share_viewers: next }))
+      .then(() => {
+        const session = SessionManager.currentLoginOrNull();
+        if (session?.user) {
+          SessionManager.updateUserIfExist({ ...session.user, preferred_share_viewers: next });
+        }
+      })
+      .finally(() => setLoading(false));
+  };
+
+  const saveExplorerDefaults = (patch: {
+    explorer_order?: string;
+    explorer_order_direction?: string;
+    explorer_layout?: string;
+    explorer_page_size?: number;
+  }) => {
+    setSetting({ ...setting, ...patch });
+    setLoading(true);
+    dispatch(sendUpdateUserSetting(patch)).finally(() => setLoading(false));
+  };
+
   return (
     <Stack spacing={3}>
       <SettingForm title={t("setting.language")} lgWidth={3}>
@@ -414,6 +445,103 @@ const PreferenceSetting = ({ setting, setSetting }: PreferenceSettingProps) => {
           helperText={t("setting.trashRetentionDes")}
         />
       </SettingForm>
+      <SettingForm title={t("setting.defaultExplorerOrder", { defaultValue: "Default sort" })} lgWidth={6}>
+        <FormControl fullWidth>
+          <DenseSelect
+            value={setting.explorer_order ?? ""}
+            disabled={loading}
+            onChange={(e) => saveExplorerDefaults({ explorer_order: e.target.value as string })}
+          >
+            <SquareMenuItem value="">
+              <ListItemText slotProps={{ primary: { variant: "body2" } }}>
+                {t("setting.inheritSiteDefault", { defaultValue: "Inherit site default" })}
+              </ListItemText>
+            </SquareMenuItem>
+            {[
+              ["name", t("setting.orderName", { defaultValue: "Name" })],
+              ["size", t("setting.orderSize", { defaultValue: "Size" })],
+              ["updated_at", t("setting.orderUpdatedAt", { defaultValue: "Modified time" })],
+              ["created_at", t("setting.orderCreatedAt", { defaultValue: "Created time" })],
+            ].map(([value, label]) => (
+              <SquareMenuItem key={value} value={value}>
+                <ListItemText slotProps={{ primary: { variant: "body2" } }}>{label}</ListItemText>
+              </SquareMenuItem>
+            ))}
+          </DenseSelect>
+          <FormHelperText>
+            {t("setting.defaultExplorerOrderDes", {
+              defaultValue: "Used for file and share listings unless a folder has its own view.",
+            })}
+          </FormHelperText>
+        </FormControl>
+      </SettingForm>
+      <SettingForm title={t("setting.defaultExplorerDirection", { defaultValue: "Sort direction" })} lgWidth={6}>
+        <FormControl fullWidth>
+          <DenseSelect
+            value={setting.explorer_order_direction ?? ""}
+            disabled={loading}
+            onChange={(e) => saveExplorerDefaults({ explorer_order_direction: e.target.value as string })}
+          >
+            <SquareMenuItem value="">
+              <ListItemText slotProps={{ primary: { variant: "body2" } }}>
+                {t("setting.inheritSiteDefault", { defaultValue: "Inherit site default" })}
+              </ListItemText>
+            </SquareMenuItem>
+            <SquareMenuItem value="asc">
+              <ListItemText slotProps={{ primary: { variant: "body2" } }}>
+                {t("setting.ascending", { defaultValue: "Ascending" })}
+              </ListItemText>
+            </SquareMenuItem>
+            <SquareMenuItem value="desc">
+              <ListItemText slotProps={{ primary: { variant: "body2" } }}>
+                {t("setting.descending", { defaultValue: "Descending" })}
+              </ListItemText>
+            </SquareMenuItem>
+          </DenseSelect>
+        </FormControl>
+      </SettingForm>
+      <SettingForm title={t("setting.defaultExplorerLayout", { defaultValue: "Default layout" })} lgWidth={6}>
+        <FormControl fullWidth>
+          <DenseSelect
+            value={setting.explorer_layout ?? ""}
+            disabled={loading}
+            onChange={(e) => saveExplorerDefaults({ explorer_layout: e.target.value as string })}
+          >
+            <SquareMenuItem value="">
+              <ListItemText slotProps={{ primary: { variant: "body2" } }}>
+                {t("setting.inheritSiteDefault", { defaultValue: "Inherit site default" })}
+              </ListItemText>
+            </SquareMenuItem>
+            {[
+              ["grid", t("setting.layoutGrid", { defaultValue: "Grid" })],
+              ["list", t("setting.layoutList", { defaultValue: "List" })],
+              ["gallery", t("setting.layoutGallery", { defaultValue: "Gallery" })],
+            ].map(([value, label]) => (
+              <SquareMenuItem key={value} value={value}>
+                <ListItemText slotProps={{ primary: { variant: "body2" } }}>{label}</ListItemText>
+              </SquareMenuItem>
+            ))}
+          </DenseSelect>
+        </FormControl>
+      </SettingForm>
+      <SettingForm title={t("setting.defaultExplorerPageSize", { defaultValue: "Default page size" })} lgWidth={6}>
+        <DenseFilledTextField
+          type="number"
+          value={setting.explorer_page_size ?? 0}
+          disabled={loading}
+          inputProps={{ min: 0, max: 1000, step: 1 }}
+          helperText={t("setting.defaultExplorerPageSizeDes", {
+            defaultValue: "0 inherits the site default. Accepted range: 50–1000.",
+          })}
+          onBlur={(e) => {
+            const value = Math.max(0, Math.min(1000, parseInt(e.target.value) || 0));
+            if (value !== (setting.explorer_page_size ?? 0)) {
+              saveExplorerDefaults({ explorer_page_size: value });
+            }
+          }}
+          onChange={(e) => setSetting({ ...setting, explorer_page_size: parseInt(e.target.value) || 0 })}
+        />
+      </SettingForm>
       <SettingForm title={t("setting.syncView")} lgWidth={12}>
         <ToggleButtonGroup
           color="primary"
@@ -494,6 +622,32 @@ const PreferenceSetting = ({ setting, setSetting }: PreferenceSettingProps) => {
             ))}
           </Stack>
           <FormHelperText>{t("setting.preferredViewersDes")}</FormHelperText>
+        </Box>
+      </SettingForm>
+      <SettingForm title={t("setting.preferredShareViewers", { defaultValue: "Share page apps" })} lgWidth={12}>
+        <Box>
+          {preferredShareViewerEntries.length == 0 && (
+            <FormHelperText>
+              {t("setting.preferredShareViewersEmpty", { defaultValue: "No share-specific default apps yet." })}
+            </FormHelperText>
+          )}
+          <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", gap: 1 }}>
+            {preferredShareViewerEntries.map(([ext, viewerId]) => (
+              <Chip
+                key={ext}
+                size="small"
+                label={`.${ext} → ${ViewersByID[viewerId] ? t(ViewersByID[viewerId].display_name) : viewerId}`}
+                onDelete={() => removePreferredShareViewer(ext)}
+                disabled={loading}
+              />
+            ))}
+          </Stack>
+          <FormHelperText>
+            {t("setting.preferredShareViewersDes", {
+              defaultValue:
+                "Chosen with “Always” while opening a file from a share link. These override the general default apps on share pages.",
+            })}
+          </FormHelperText>
         </Box>
       </SettingForm>
     </Stack>

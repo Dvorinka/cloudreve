@@ -193,6 +193,8 @@ type (
 		Captcha(ctx context.Context) *Captcha
 		// ExplorerFrontendSettings returns the explorer frontend settings.
 		ExplorerFrontendSettings(ctx context.Context) *ExplorerFrontendSettings
+		// ExplorerDefaults returns site-wide explorer/share listing defaults.
+		ExplorerDefaults(ctx context.Context) *ExplorerDefaults
 		// SearchCategoryQuery returns the search category query.
 		SearchCategoryQuery(ctx context.Context, category SearchCategory) string
 		// EmojiPresets returns the emoji presets used in file icon customization.
@@ -1142,6 +1144,20 @@ func (s *settingProvider) ExposeUserEmail(ctx context.Context) bool {
 	return s.getBoolean(ctx, "expose_user_email", true)
 }
 
+// ExplorerDefaults holds site-wide defaults for file listings. Empty order,
+// direction or layout means the historical frontend/backend default; zero
+// PageSize falls back to the built-in page size. Share order fields override
+// the explorer order only for public share listings.
+type ExplorerDefaults struct {
+	Order                        string
+	OrderDirection               string
+	Layout                       string
+	PageSize                     int
+	ShareOrder                   string
+	ShareOrderDirection          string
+	ShareUseDefaultViewerMapping bool
+}
+
 // ShareDefaults holds the site-wide share defaults (#3390).
 type ShareDefaults struct {
 	// LinksInProfile is the default profile share visibility applied when a
@@ -1271,6 +1287,41 @@ func (s *settingProvider) routeBaseOrSite(ctx context.Context, routes []CDNRoute
 		return u
 	}
 	return s.SiteURL(ctx)
+}
+
+func validExplorerOrder(v string) string {
+	switch v {
+	case "name", "size", "updated_at", "created_at":
+		return v
+	default:
+		return ""
+	}
+}
+
+func validExplorerDirection(v string) string {
+	if v == "asc" || v == "desc" {
+		return v
+	}
+	return ""
+}
+
+func validExplorerLayout(v string) string {
+	if v == "grid" || v == "list" || v == "gallery" {
+		return v
+	}
+	return ""
+}
+
+func (s *settingProvider) ExplorerDefaults(ctx context.Context) *ExplorerDefaults {
+	return &ExplorerDefaults{
+		Order:                        validExplorerOrder(s.getString(ctx, "default_explorer_order", "")),
+		OrderDirection:               validExplorerDirection(s.getString(ctx, "default_explorer_order_direction", "")),
+		Layout:                       validExplorerLayout(s.getString(ctx, "default_explorer_layout", "")),
+		PageSize:                     s.getInt(ctx, "default_explorer_page_size", 0),
+		ShareOrder:                   validExplorerOrder(s.getString(ctx, "default_share_order", "")),
+		ShareOrderDirection:          validExplorerDirection(s.getString(ctx, "default_share_order_direction", "")),
+		ShareUseDefaultViewerMapping: s.getBoolean(ctx, "share_use_default_viewer_mapping", false),
+	}
 }
 
 func (s *settingProvider) ShareDefaults(ctx context.Context) *ShareDefaults {

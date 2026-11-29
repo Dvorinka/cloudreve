@@ -201,6 +201,17 @@ func (f *File) Uri(isRoot bool) *fs.URI {
 	return parent.Path[index].Join(elements...)
 }
 
+// hasCustomView reports whether this file or an ancestor explicitly carries
+// a view setting. It deliberately does not materialize the built-in default.
+func (f *File) hasCustomView() bool {
+	for current := f; current != nil; current = current.Parent {
+		if current.Model != nil && current.Model.Props != nil && current.Model.Props.View != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // View returns the view setting of the file, can be inherited from parent.
 func (f *File) View() *types.ExplorerView {
 	// If owner has disabled view sync, return nil

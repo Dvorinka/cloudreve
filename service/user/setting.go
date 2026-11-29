@@ -348,6 +348,13 @@ type (
 		ShareDefaultPrivate *string `json:"share_default_private" binding:"omitempty"`
 		// PreferredViewers replaces the whole extension → viewer-id map.
 		PreferredViewers *map[string]string `json:"preferred_viewers" binding:"omitempty"`
+		// PreferredShareViewers replaces the share-specific extension → viewer-id map.
+		PreferredShareViewers *map[string]string `json:"preferred_share_viewers" binding:"omitempty"`
+		// Explorer defaults inherit the site defaults when empty/zero.
+		ExplorerOrder          *string `json:"explorer_order" binding:"omitempty,oneof= name size updated_at created_at"`
+		ExplorerOrderDirection *string `json:"explorer_order_direction" binding:"omitempty,oneof= asc desc"`
+		ExplorerLayout         *string `json:"explorer_layout" binding:"omitempty,oneof= grid list gallery"`
+		ExplorerPageSize       *int    `json:"explorer_page_size" binding:"omitempty,min=0,max=1000"`
 		// TrashRetention overrides group trash retention, in seconds.
 		// 0 clears the override. Capped at ~10 years.
 		TrashRetention *int `json:"trash_retention" binding:"omitempty,min=0,max=315360000"`
@@ -453,6 +460,31 @@ func (s *PatchUserSetting) Patch(c *gin.Context) error {
 			return err
 		}
 		u.Settings.PreferredViewers = *s.PreferredViewers
+		saveSetting = true
+	}
+
+	if s.PreferredShareViewers != nil {
+		if err := validatePreferredViewers(*s.PreferredShareViewers); err != nil {
+			return err
+		}
+		u.Settings.PreferredShareViewers = *s.PreferredShareViewers
+		saveSetting = true
+	}
+
+	if s.ExplorerOrder != nil {
+		u.Settings.ExplorerOrder = *s.ExplorerOrder
+		saveSetting = true
+	}
+	if s.ExplorerOrderDirection != nil {
+		u.Settings.ExplorerOrderDirection = *s.ExplorerOrderDirection
+		saveSetting = true
+	}
+	if s.ExplorerLayout != nil {
+		u.Settings.ExplorerLayout = *s.ExplorerLayout
+		saveSetting = true
+	}
+	if s.ExplorerPageSize != nil {
+		u.Settings.ExplorerPageSize = *s.ExplorerPageSize
 		saveSetting = true
 	}
 

@@ -25,6 +25,10 @@ type defaultShareSettingProvider struct {
 	ids []int
 }
 
+func (p defaultShareSettingProvider) ExplorerDefaults(context.Context) *setting.ExplorerDefaults {
+	return &setting.ExplorerDefaults{}
+}
+
 func (p defaultShareSettingProvider) DefaultShares(context.Context) []int {
 	return p.ids
 }

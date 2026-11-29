@@ -141,6 +141,56 @@ func NewDatabaseFS(u *ent.User, deps DBFSDependencies) fs.FileSystem {
 	}
 }
 
+// applyExplorerViewDefaults fills otherwise-default explorer views from the
+// site defaults, then lets the acting user's preferences take precedence.
+// Explicit folder view settings are resolved before this function is called
+// and are never overwritten here.
+func applyExplorerViewDefaults(ctx context.Context, settings setting.Provider, user *ent.User, view *types.ExplorerView, share bool) {
+	if settings == nil || view == nil {
+		return
+	}
+
+	defaults := settings.ExplorerDefaults(ctx)
+	order := defaults.Order
+	direction := defaults.OrderDirection
+	if share {
+		if defaults.ShareOrder != "" {
+			order = defaults.ShareOrder
+		}
+		if defaults.ShareOrderDirection != "" {
+			direction = defaults.ShareOrderDirection
+		}
+	}
+	if order != "" {
+		view.Order = order
+	}
+	if direction != "" {
+		view.OrderDirection = direction
+	}
+	if defaults.Layout != "" {
+		view.View = defaults.Layout
+	}
+	if defaults.PageSize >= 50 && defaults.PageSize <= 1000 {
+		view.PageSize = defaults.PageSize
+	}
+
+	if user == nil || user.Settings == nil {
+		return
+	}
+	if user.Settings.ExplorerOrder != "" {
+		view.Order = user.Settings.ExplorerOrder
+	}
+	if user.Settings.ExplorerOrderDirection != "" {
+		view.OrderDirection = user.Settings.ExplorerOrderDirection
+	}
+	if user.Settings.ExplorerLayout != "" {
+		view.View = user.Settings.ExplorerLayout
+	}
+	if user.Settings.ExplorerPageSize >= 50 && user.Settings.ExplorerPageSize <= 1000 {
+		view.PageSize = user.Settings.ExplorerPageSize
+	}
+}
+
 type DBFS struct {
 	user                *ent.User
 	navigators          map[string]Navigator
@@ -215,6 +265,9 @@ func (f *DBFS) List(ctx context.Context, path *fs.URI, opts ...fs.Option) (fs.Fi
 	orderBy := ""
 
 	view := navigator.GetView(ctx, parent)
+	if view != nil && (path.FileSystem() == constants.FileSystemMy || path.FileSystem() == constants.FileSystemShare) && !parent.hasCustomView() {
+		applyExplorerViewDefaults(ctx, f.settingClient, f.user, view, path.FileSystem() == constants.FileSystemShare)
+	}
 	if view != nil {
 		pageSize = view.PageSize
 		orderDirection = view.OrderDirection
