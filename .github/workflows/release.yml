@@ -90,15 +90,17 @@ jobs:
         with:
           distribution: goreleaser
           version: '~> v2'
-          args: release --clean
+          args: release --clean --parallelism 2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # KERN runners OOM-killed parallel `go build` compiles
           # (signal: killed) when goreleaser builds all 11 targets —
           # -p=2 still exceeded the ~6g job ceiling on ci-runner-901
-          # (v4.23.16 run #31). -p=1 halves peak compile memory; wall
-          # time barely moves because goreleaser already runs the 11
-          # targets concurrently.
+          # (v4.23.16 run #31), and -p=1 with full target concurrency
+          # OOMed again on v4.23.17 (run #32, 6.0G peak). A single cold
+          # cross-compile peaks at ~1.5G RSS, so --parallelism 2 keeps
+          # aligned worst-case demand near 3G; -p=1 serializes compiles
+          # within each target.
           GOFLAGS: "-p=1"
           GOMEMLIMIT: "3GiB"
       # The two linux binaries the Dockerfiles COPY into the image.
