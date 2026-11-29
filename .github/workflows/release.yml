@@ -106,13 +106,19 @@ jobs:
       # The two linux binaries the Dockerfiles COPY into the image.
       # Directory names come from goreleaser's build-id convention
       # (cloudreve_<goos>_<goarch>[_v<variant>]) — see dist/ after a run.
+      # Artifact transfer flattens paths, and both binaries are named
+      # "cloudreve" — stage them under unique names or one clobbers the
+      # other (v4.23.18 images matrix failure).
+      - name: Stage linux binaries for image jobs
+        run: |
+          mkdir -p binstage
+          cp dist/cloudreve_linux_amd64_v1/cloudreve binstage/cloudreve-amd64
+          cp dist/cloudreve_linux_arm64_v8.0/cloudreve binstage/cloudreve-arm64
       - name: Upload linux binaries for image jobs
         uses: actions/upload-artifact@v4
         with:
           name: linux-bins-${{ github.ref_name }}
-          path: |
-            dist/cloudreve_linux_amd64_v1/cloudreve
-            dist/cloudreve_linux_arm64_v8.0/cloudreve
+          path: binstage/
           retention-days: 1
           if-no-files-found: error
 
@@ -130,25 +136,21 @@ jobs:
             suffix: ''
             platform: linux/amd64
             arch: amd64
-            bindir: cloudreve_linux_amd64_v1
             qemu: false
           - dockerfile: Dockerfile
             suffix: ''
             platform: linux/arm64
             arch: arm64
-            bindir: cloudreve_linux_arm64_v8.0
             qemu: true
           - dockerfile: Dockerfile.slim
             suffix: -slim
             platform: linux/amd64
             arch: amd64
-            bindir: cloudreve_linux_amd64_v1
             qemu: false
           - dockerfile: Dockerfile.slim
             suffix: -slim
             platform: linux/arm64
             arch: arm64
-            bindir: cloudreve_linux_arm64_v8.0
             qemu: true
     runs-on: [self-hosted, linux, x64]
     env:
@@ -176,9 +178,9 @@ jobs:
             docker buildx inspect kern >/dev/null 2>&1 || \
               docker buildx create --name kern --driver docker-container
           fi
-      # The artifact keeps goreleaser's dist/ layout
-      # (cloudreve_<goos>_<goarch>[_v<variant>]/cloudreve) so
-      # .build/build-image.sh finds the binary unchanged.
+      # The artifact carries uniquely named binaries
+      # (cloudreve-<arch>) so .build/build-image.sh finds them
+      # regardless of path flattening.
       - uses: actions/download-artifact@v4
         with:
           name: linux-bins-${{ github.ref_name }}
@@ -187,7 +189,7 @@ jobs:
         run: |
           ./.build/build-image.sh "${{ matrix.dockerfile }}" \
             "${{ matrix.suffix }}" "${{ matrix.platform }}" \
-            "${{ matrix.bindir }}" "${{ github.ref_name }}"
+            "${{ matrix.arch }}" "${{ github.ref_name }}"
 
   # Combine the per-arch images into the multi-arch tags goreleaser's
   # docker_manifests used to create, then re-point the floating tags.
