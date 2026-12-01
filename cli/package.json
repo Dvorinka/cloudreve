@@ -51,7 +51,7 @@
   },
   "dependencies": {
     "@cloudreve/sdk": "https://github.com/cloudreve/sdk/releases/download/v1.1.0/cloudreve-sdk-1.1.0.tgz",
-    "@commander-js/extra-typings": "15.0.0",
+    "@commander-js/extra-typings": "15.1.0",
     "@inquirer/prompts": "8.7.2",
     "commander": "15.0.0",
     "open": "11.0.3",
