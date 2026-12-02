@@ -39,7 +39,7 @@
     "@types/node": "24.5.0",
     "@types/proper-lockfile": "4.1.4",
     "@types/write-file-atomic": "4.0.3",
-    "@vitest/coverage-v8": "4.1.11",
+    "@vitest/coverage-v8": "4.1.12",
     "dependency-cruiser": "18.2.0",
     "eslint": "9.39.5",
     "fast-check": "4.3.0",
@@ -47,21 +47,21 @@
     "playwright": "1.63.0",
     "prettier": "3.9.6",
     "typescript": "6.0.3",
-    "vitest": "4.1.11"
+    "vitest": "4.1.12"
   },
   "dependencies": {
     "@cloudreve/sdk": "https://github.com/cloudreve/sdk/releases/download/v1.1.0/cloudreve-sdk-1.1.0.tgz",
     "@commander-js/extra-typings": "15.1.0",
-    "@inquirer/prompts": "8.7.2",
-    "commander": "15.0.0",
-    "open": "11.0.3",
+    "@inquirer/prompts": "8.8.1",
+    "commander": "15.1.0",
+    "open": "11.0.4",
     "proper-lockfile": "4.1.2",
     "string-width": "4.2.3",
     "valibot": "1.5.0",
     "write-file-atomic": "7.0.1"
   },
   "optionalDependencies": {
-    "@napi-rs/keyring": "2.0.0"
+    "@napi-rs/keyring": "2.1.2"
   },
   "description": "Command-line client for Cloudreve",
   "homepage": "https://github.com/cloudreve/cli",
