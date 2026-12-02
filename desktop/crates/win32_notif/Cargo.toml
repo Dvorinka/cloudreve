@@ -79,7 +79,7 @@ name = "simple"
 path = "examples/simple.rs"
 
 [dependencies.quick-xml]
-version = "~0.38"
+version = "~0.41.0"
 
 [dependencies.windows]
 version = "~0.62"
