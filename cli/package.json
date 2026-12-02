@@ -61,7 +61,7 @@
     "write-file-atomic": "7.0.1"
   },
   "optionalDependencies": {
-    "@napi-rs/keyring": "2.0.0"
+    "@napi-rs/keyring": "2.1.2"
   },
   "description": "Command-line client for Cloudreve",
   "homepage": "https://github.com/cloudreve/cli",
