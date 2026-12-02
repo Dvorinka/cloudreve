@@ -149,6 +149,38 @@ func TestPerformCopyMove(t *testing.T) {
 	})
 }
 
+func TestStripPrefixContainment(t *testing.T) {
+	user := &ent.User{}
+	user.Edges.DavAccounts = []*ent.DavAccount{{URI: "cloudreve://my/mount"}}
+
+	t.Run("normal child path", func(t *testing.T) {
+		rel, uri, status, err := stripPrefix("/dav/sub/file.txt", user)
+		if err != nil || status != http.StatusOK {
+			t.Fatalf("unexpected result: status=%d err=%v", status, err)
+		}
+		if rel != "sub/file.txt" || uri.String() != "cloudreve://my/mount/sub/file.txt" {
+			t.Fatalf("unexpected uri: rel=%q uri=%q", rel, uri.String())
+		}
+	})
+
+	t.Run("dot segments inside mount", func(t *testing.T) {
+		_, uri, status, err := stripPrefix("/dav/sub/../file.txt", user)
+		if err != nil || status != http.StatusOK {
+			t.Fatalf("unexpected result: status=%d err=%v", status, err)
+		}
+		if uri.String() != "cloudreve://my/mount/file.txt" {
+			t.Fatalf("unexpected uri: %q", uri.String())
+		}
+	})
+
+	t.Run("parent traversal rejected", func(t *testing.T) {
+		_, uri, status, err := stripPrefix("/dav/../outside.txt", user)
+		if status != http.StatusForbidden || err != errPrefixMismatch || uri != nil {
+			t.Fatalf("unexpected result: status=%d err=%v uri=%v", status, err, uri)
+		}
+	})
+}
+
 func mustWebDAVTestURI(t *testing.T, raw string) *fs.URI {
 	t.Helper()
 	uri, err := fs.NewUriFromString(raw)
