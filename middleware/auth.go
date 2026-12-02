@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"crypto/subtle"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -103,31 +104,42 @@ func LoginRequired() gin.HandlerFunc {
 	}
 }
 
+func FirstPartyRequired() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if err := auth.CheckFirstParty(c); err != nil {
+			c.JSON(200, serializer.Err(c, err))
+			c.Abort()
+			return
+		}
+
+		c.Next()
+	}
+}
+
 // WebDAVAuth 验证WebDAV登录及权限
 func WebDAVAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		username, password, ok := c.Request.BasicAuth()
+		hasBearer := !ok && strings.HasPrefix(c.GetHeader(auth.AuthorizationHeader), auth.TokenHeaderPrefix)
+		if !ok && !hasBearer {
+			// OPTIONS 请求不需要鉴权
+			if c.Request.Method == http.MethodOptions {
+				c.Next()
+				return
+			}
+			c.Writer.Header().Add("WWW-Authenticate", `Basic realm="cloudreve"`)
+			c.Writer.Header().Add("WWW-Authenticate", `Bearer realm="cloudreve"`)
+			c.Status(http.StatusUnauthorized)
+			c.Abort()
+			return
+		}
+
 		dep := dependency.FromContext(c)
 		l := dep.Logger()
 
-		username, password, ok := c.Request.BasicAuth()
 		var expectedUser *ent.User
 		bearerAuth := false
 		if !ok {
-			// Bearer auth: accept Cloudreve API access tokens so OIDC-only
-			// users and API clients can mount without a DAV password (#3548).
-			if !strings.HasPrefix(c.GetHeader(auth.AuthorizationHeader), auth.TokenHeaderPrefix) {
-				// OPTIONS 请求不需要鉴权
-				if c.Request.Method == http.MethodOptions {
-					c.Next()
-					return
-				}
-				c.Writer.Header().Add("WWW-Authenticate", `Basic realm="cloudreve"`)
-				c.Writer.Header().Add("WWW-Authenticate", `Bearer realm="cloudreve"`)
-				c.Status(http.StatusUnauthorized)
-				c.Abort()
-				return
-			}
-
 			if _, err := dep.TokenAuth().VerifyAndRetrieveUser(c); err != nil {
 				l.Debug("WebDAVAuth: bearer token rejected: %s", err)
 				c.Status(http.StatusUnauthorized)
@@ -219,7 +231,9 @@ func WebDAVAuth() gin.HandlerFunc {
 
 		if readOnly {
 			switch c.Request.Method {
-			case http.MethodDelete, http.MethodPut, "MKCOL", "COPY", "MOVE", "LOCK", "UNLOCK", "PROPPATCH":
+			case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodOptions, "PROPFIND":
+				// POST is a read alias handled by WebDAV's handleGetHeadPost.
+			default:
 				c.Status(http.StatusForbidden)
 				c.Abort()
 				return
@@ -315,7 +329,13 @@ func OSSCallbackAuth() gin.HandlerFunc {
 		))
 		if err != nil {
 			dep.Logger().Debug("Failed to verify callback request: %s", err)
-			c.JSON(401, serializer.GeneralUploadCallbackFailed{Error: "Failed to verify callback request."})
+			status := http.StatusUnauthorized
+			message := "Failed to verify callback request."
+			if errors.Is(err, oss.ErrCallbackBodyTooLarge) {
+				status = http.StatusRequestEntityTooLarge
+				message = "Callback request body too large."
+			}
+			c.JSON(status, serializer.GeneralUploadCallbackFailed{Error: message})
 			c.Abort()
 			return
 		}

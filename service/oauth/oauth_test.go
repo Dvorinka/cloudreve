@@ -8,14 +8,18 @@ import (
 	"errors"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/cloudreve/Cloudreve/v4/application/dependency"
 	"github.com/cloudreve/Cloudreve/v4/ent"
 	"github.com/cloudreve/Cloudreve/v4/inventory"
 	"github.com/cloudreve/Cloudreve/v4/pkg/auth"
 	"github.com/cloudreve/Cloudreve/v4/pkg/cache"
+	"github.com/cloudreve/Cloudreve/v4/pkg/hashid"
 	"github.com/cloudreve/Cloudreve/v4/pkg/logging"
+	"github.com/cloudreve/Cloudreve/v4/pkg/serializer"
 	"github.com/gin-gonic/gin"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
 )
 
@@ -90,10 +94,32 @@ func oauthTestContext(client *oauthTestClient, kv *oauthTestCache) *gin.Context 
 	return c
 }
 
+func withVerifiedAccessToken(t *testing.T, c *gin.Context, clientID string) {
+	t.Helper()
+	encoder, err := hashid.New("oauth-consent-denial-test")
+	require.NoError(t, err)
+	secret := []byte("oauth-consent-denial-secret")
+	logger := logging.NewConsoleLogger(logging.LevelError)
+	tokenAuth := auth.NewTokenAuth(encoder, nil, secret, nil, logger, nil, nil)
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, auth.Claims{
+		TokenType: auth.TokenTypeAccess,
+		ClientID:  clientID,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject:   hashid.EncodeUserID(encoder, 1),
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+		},
+	}).SignedString(secret)
+	require.NoError(t, err)
+	c.Request.Header.Set(auth.AuthorizationHeader, auth.TokenHeaderPrefix+token)
+	_, err = tokenAuth.VerifyAndRetrieveUser(c)
+	require.NoError(t, err)
+}
+
 func TestConsentDenialValidatesRedirectWithoutIssuingGrant(t *testing.T) {
 	client := &oauthTestClient{app: &ent.OAuthClient{RedirectUris: []string{"http://127.0.0.1/callback"}}}
 	kv := &oauthTestCache{}
 	c := oauthTestContext(client, kv)
+	withVerifiedAccessToken(t, c, "")
 	s := GrantService{ClientID: "client", RedirectURI: "http://127.0.0.1:49152/callback", State: "state", Deny: true}
 	response, err := s.Issue(c)
 	require.NoError(t, err)
@@ -114,6 +140,14 @@ func TestConsentDenialValidatesRedirectWithoutIssuingGrant(t *testing.T) {
 	require.Nil(t, response)
 	require.Zero(t, client.grants)
 	require.Zero(t, kv.writes)
+
+	thirdPartyCtx := oauthTestContext(&oauthTestClient{app: &ent.OAuthClient{RedirectUris: []string{"http://127.0.0.1/callback"}}}, &oauthTestCache{})
+	withVerifiedAccessToken(t, thirdPartyCtx, "third-party-client")
+	response, err = s.Issue(thirdPartyCtx)
+	var appErr serializer.AppError
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, serializer.CodeNoPermissionErr, appErr.Code)
+	require.Nil(t, response)
 }
 
 func TestTokenExchangeBindsProvidedRedirectAndRejectsPKCEDowngrade(t *testing.T) {
