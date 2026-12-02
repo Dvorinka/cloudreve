@@ -39,7 +39,7 @@
     "@types/node": "24.5.0",
     "@types/proper-lockfile": "4.1.4",
     "@types/write-file-atomic": "4.0.3",
-    "@vitest/coverage-v8": "4.1.11",
+    "@vitest/coverage-v8": "4.1.12",
     "dependency-cruiser": "18.2.0",
     "eslint": "9.39.5",
     "fast-check": "4.3.0",
