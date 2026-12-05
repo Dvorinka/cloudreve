@@ -111,5 +111,5 @@ dependencies {
     // Play in-app updates — no-op on sideloaded/non-Play installs
     implementation("com.google.android.play:app-update-ktx:2.1.0")
     // ActivityResult API (update flow launcher) needs fragment >= 1.3.0
-    implementation("androidx.fragment:fragment-ktx:1.8.5")
+    implementation("androidx.fragment:fragment-ktx:1.9.1")
 }
