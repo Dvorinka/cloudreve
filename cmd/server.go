@@ -29,6 +29,9 @@ var serverCmd = &cobra.Command{
 		server := application.NewServer(dep)
 		logger := dep.Logger()
 
+		flushSentry := initSentry(os.Getenv("CLOUDREVE_ENV"), constants.BackendVersion)
+		defer flushSentry()
+
 		server.PrintBanner()
 
 		// Graceful shutdown after received signal. SIGHUP (terminal hangup)
