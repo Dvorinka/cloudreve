@@ -619,17 +619,16 @@ impl Mount {
             .context("failed to convert destination path to string")?;
 
         // A rename preserves the moved file's content and timestamps. Capture
-        // whether that content was already dirty before moving the inventory
-        // row, so replacing a file cannot be mistaken for a clean remote move.
-        let source_dirty = self
-            .inventory
-            .query_by_path(source_path)?
-            .as_ref()
-            .is_some_and(|metadata| {
-                LocalFileInfo::from_path(&destination)
-                    .ok()
-                    .is_some_and(|local| local_snapshot_differs(metadata, &local))
-            });
+        // whether that content was already dirty (or untracked inside the sync
+        // root) before moving the inventory row, so replacing a file cannot be
+        // mistaken for a clean remote move.
+        let sync_root = self.config.read().await.data_root();
+        let needs_reconcile = match self.inventory.query_by_path(source_path)? {
+            Some(metadata) => LocalFileInfo::from_path(&destination)
+                .ok()
+                .is_some_and(|local| local_snapshot_differs(&metadata, &local)),
+            None => destination.starts_with(&sync_root),
+        };
 
         // Commit rename in inventory
         self.inventory
@@ -639,7 +638,7 @@ impl Mount {
         // Cancel ongoing/pending tasks
         match self.task_queue.cancel_by_path(source.clone()).await {
             Ok(0) => {
-                if source_dirty {
+                if needs_reconcile {
                     tracing::info!(
                         target: "drive::commands",
                         path = %destination.display(),

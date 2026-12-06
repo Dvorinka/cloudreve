@@ -683,30 +683,32 @@ mod tests {
     fn rename_path_replaces_existing_destination_and_descendants() {
         let (_dir, db) = test_db();
         let drive = Uuid::new_v4();
+        let sep = std::path::MAIN_SEPARATOR;
+        let source = format!("{sep}store{sep}source");
+        let source_child = format!("{source}{sep}child.txt");
+        let target = format!("{sep}store{sep}target");
+        let target_child = format!("{target}{sep}child.txt");
         for (path, etag) in [
-            ("/store/source", "source-dir"),
-            ("/store/source/child.txt", "source-child"),
-            ("/store/target", "target-dir"),
-            ("/store/target/child.txt", "target-child"),
+            (source.as_str(), "source-dir"),
+            (source_child.as_str(), "source-child"),
+            (target.as_str(), "target-dir"),
+            (target_child.as_str(), "target-child"),
         ] {
             db.insert(&MetadataEntry::new(drive, path, true).with_etag(etag))
                 .unwrap();
         }
 
-        let moved = db.rename_path("/store/source", "/store/target").unwrap();
+        let moved = db.rename_path(&source, &target).unwrap();
 
         assert_eq!(moved, 2);
-        assert!(db.query_by_path("/store/source").unwrap().is_none());
-        assert!(db.query_by_path("/store/source/child.txt").unwrap().is_none());
+        assert!(db.query_by_path(&source).unwrap().is_none());
+        assert!(db.query_by_path(&source_child).unwrap().is_none());
         assert_eq!(
-            db.query_by_path("/store/target").unwrap().unwrap().etag,
+            db.query_by_path(&target).unwrap().unwrap().etag,
             "source-dir"
         );
         assert_eq!(
-            db.query_by_path("/store/target/child.txt")
-                .unwrap()
-                .unwrap()
-                .etag,
+            db.query_by_path(&target_child).unwrap().unwrap().etag,
             "source-child"
         );
         assert_eq!(db.count().unwrap(), 2);
@@ -716,14 +718,17 @@ mod tests {
     fn rename_path_from_untracked_source_preserves_destination_version() {
         let (_dir, db) = test_db();
         let drive = Uuid::new_v4();
-        db.insert(&MetadataEntry::new(drive, "/store/target", false).with_etag("target"))
+        let sep = std::path::MAIN_SEPARATOR;
+        let source = format!("{sep}store{sep}source");
+        let target = format!("{sep}store{sep}target");
+        db.insert(&MetadataEntry::new(drive, &target, false).with_etag("target"))
             .unwrap();
 
-        let moved = db.rename_path("/store/source", "/store/target").unwrap();
+        let moved = db.rename_path(&source, &target).unwrap();
 
         assert_eq!(moved, 0);
         assert_eq!(
-            db.query_by_path("/store/target").unwrap().unwrap().etag,
+            db.query_by_path(&target).unwrap().unwrap().etag,
             "target"
         );
     }
