@@ -92,6 +92,7 @@ jobs:
           # Same 4g cap as .build/build-assets.sh — the release pipeline
           # builds this identical frontend under the KERN 6g job ceiling.
           NODE_OPTIONS: --max-old-space-size=4096
+          SWC_NATIVE_BINDING_CACHE: /tmp
 
   # Phase D: the full workspace is cross-platform (Windows CFAPI +
   # Linux/macOS full-sync), so every OS checks and tests all crates.
@@ -252,6 +253,9 @@ jobs:
         working-directory: cli
     steps:
       - uses: actions/checkout@v4
+      - name: Ensure git worktree config
+        working-directory: .
+        run: '[ "$(git rev-parse --is-inside-work-tree 2>/dev/null || true)" = "true" ] || git -c core.bare=false config --worktree core.bare false'
       - uses: jdx/mise-action@v2
       - run: mise install
       - run: bun install --frozen-lockfile --ignore-scripts

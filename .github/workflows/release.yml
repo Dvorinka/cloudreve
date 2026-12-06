@@ -70,6 +70,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Ensure git worktree config
+        working-directory: .
+        run: '[ "$(git rev-parse --is-inside-work-tree 2>/dev/null || true)" = "true" ] || git -c core.bare=false config --worktree core.bare false'
       - uses: actions/setup-node@v4
         with:
           node-version: 22
