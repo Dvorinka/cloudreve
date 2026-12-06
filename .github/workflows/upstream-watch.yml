@@ -17,6 +17,10 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Ensure git worktree config
+        working-directory: .
+        run: '[ "$(git rev-parse --is-inside-work-tree 2>/dev/null || true)" = "true" ] || git -c core.bare=false config --worktree core.bare false'
+
       - name: Fetch upstream backend (divergence report)
         run: |
           git remote add upstream https://github.com/cloudreve/cloudreve.git || true
