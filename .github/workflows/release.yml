@@ -18,6 +18,7 @@ permissions:
 # check, so the before-hook in build-assets.sh never gets to restore it.
 env:
   COREPACK_ENABLE_AUTO_PIN: "0"
+  GH_REPO: ${{ github.repository }}
 
 # Never cancel an in-flight release — a canceled run can leave the
 # GitHub release half-populated. Re-tags queue instead.
