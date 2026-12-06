@@ -43,13 +43,9 @@ const UserPopover = ({ open, onClose, ...rest }: PopoverProps) => {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
 
-  if (!user) {
-    return null;
-  }
-
   const isAdmin = useMemo(() => {
     return isAnyAdmin(GroupBS(user));
-  }, [user.group?.permission]);
+  }, [user?.group?.permission]);
 
   const signWithHint = (email: string) => {
     navigate("/session?phase=email&email=" + encodeURIComponent(email));
@@ -65,7 +61,9 @@ const UserPopover = ({ open, onClose, ...rest }: PopoverProps) => {
   // Other stored sessions for the account switcher. Signed-out entries
   // route back to the login page with their email prefilled instead of
   // switching directly.
-  const otherSessions = SessionManager.listSessions().filter((s) => s.user.id !== user.id);
+  const otherSessions = user
+    ? SessionManager.listSessions().filter((s) => s.user.id !== user.id)
+    : [];
 
   const switchAccount = (s: Session) => {
     onClose?.({}, "backdropClick");
@@ -103,6 +101,10 @@ const UserPopover = ({ open, onClose, ...rest }: PopoverProps) => {
       onClose({}, "backdropClick");
     }
   }, [user?.id]);
+
+  if (!user) {
+    return null;
+  }
 
   return (
     <Popover
