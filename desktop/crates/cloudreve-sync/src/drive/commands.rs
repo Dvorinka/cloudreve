@@ -611,21 +611,49 @@ impl Mount {
         }
         drop(matcher);
 
+        let source_path = source
+            .to_str()
+            .context("failed to convert source path to string")?;
+        let destination_path = destination
+            .to_str()
+            .context("failed to convert destination path to string")?;
+
+        // A rename preserves the moved file's content and timestamps. Capture
+        // whether that content was already dirty (or untracked inside the sync
+        // root) before moving the inventory row, so replacing a file cannot be
+        // mistaken for a clean remote move.
+        let sync_root = self.config.read().await.data_root();
+        let needs_reconcile = match self.inventory.query_by_path(source_path)? {
+            Some(metadata) => LocalFileInfo::from_path(&destination)
+                .ok()
+                .is_some_and(|local| local_snapshot_differs(&metadata, &local)),
+            None => destination.starts_with(&sync_root),
+        };
+
         // Commit rename in inventory
         self.inventory
-            .rename_path(
-                source
-                    .to_str()
-                    .context("failed to convert source path to string")?,
-                destination
-                    .to_str()
-                    .context("failed to convert destination path to string")?,
-            )
+            .rename_path(source_path, destination_path)
             .context("failed to rename path in inventory")?;
 
         // Cancel ongoing/pending tasks
         match self.task_queue.cancel_by_path(source.clone()).await {
             Ok(0) => {
+                if needs_reconcile {
+                    tracing::info!(
+                        target: "drive::commands",
+                        path = %destination.display(),
+                        "Renamed file has unsynchronized content; reconciling instead of marking in-sync"
+                    );
+                    self.command_tx
+                        .send(MountCommand::Sync {
+                            local_paths: vec![destination.clone()],
+                            mode: SyncMode::FullHierarchy,
+                            user_initiated: false,
+                        })
+                        .context("failed to send sync command")?;
+                    return Ok(());
+                }
+
                 // Mark file as in-sync
                 tracing::trace!(target: "drive::commands", path = %destination.display(), "Marking file as in-sync: OPEN");
                 match OpenOptions::new()
