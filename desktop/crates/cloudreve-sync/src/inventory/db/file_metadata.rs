@@ -291,9 +291,31 @@ impl InventoryDb {
         let old_prefix = format!("{}{}", old_path, std::path::MAIN_SEPARATOR);
         let new_prefix = format!("{}{}", new_path, std::path::MAIN_SEPARATOR);
         let descendant_like = format!("{}%", old_prefix);
+        let replaced_descendant_like = format!("{}%", new_prefix);
 
         let total = (&mut *conn)
             .transaction::<usize, diesel::result::Error, _>(|tx_conn| {
+                // Replacing an existing file means its inventory identity is
+                // superseded by the source identity. Remove the old destination
+                // rows first; otherwise the exact-path UPDATE violates the
+                // local_path UNIQUE constraint and the rename is never recorded.
+                // Keep the destination rows when the source itself is untracked:
+                // they still provide the overwrite version needed by a later upload.
+                let source_tracked: i64 = file_metadata_dsl::file_metadata
+                    .filter(file_metadata_dsl::local_path.eq(old_path))
+                    .count()
+                    .get_result(tx_conn)?;
+                if source_tracked > 0 {
+                    diesel::delete(
+                        file_metadata_dsl::file_metadata
+                            .filter(file_metadata_dsl::local_path.eq(new_path)),
+                    )
+                    .execute(tx_conn)?;
+                    diesel::sql_query("DELETE FROM file_metadata WHERE local_path LIKE ?")
+                        .bind::<Text, _>(&replaced_descendant_like)
+                        .execute(tx_conn)?;
+                }
+
                 let exact = diesel::update(
                     file_metadata_dsl::file_metadata
                         .filter(file_metadata_dsl::local_path.eq(old_path)),
@@ -655,5 +677,54 @@ mod tests {
         let row = db.query_by_path(path).unwrap().unwrap();
         assert_eq!(row.etag, "etag-2");
         assert_eq!(row.conflict_state, Some(ConflictState::Pending));
+    }
+
+    #[test]
+    fn rename_path_replaces_existing_destination_and_descendants() {
+        let (_dir, db) = test_db();
+        let drive = Uuid::new_v4();
+        for (path, etag) in [
+            ("/store/source", "source-dir"),
+            ("/store/source/child.txt", "source-child"),
+            ("/store/target", "target-dir"),
+            ("/store/target/child.txt", "target-child"),
+        ] {
+            db.insert(&MetadataEntry::new(drive, path, true).with_etag(etag))
+                .unwrap();
+        }
+
+        let moved = db.rename_path("/store/source", "/store/target").unwrap();
+
+        assert_eq!(moved, 2);
+        assert!(db.query_by_path("/store/source").unwrap().is_none());
+        assert!(db.query_by_path("/store/source/child.txt").unwrap().is_none());
+        assert_eq!(
+            db.query_by_path("/store/target").unwrap().unwrap().etag,
+            "source-dir"
+        );
+        assert_eq!(
+            db.query_by_path("/store/target/child.txt")
+                .unwrap()
+                .unwrap()
+                .etag,
+            "source-child"
+        );
+        assert_eq!(db.count().unwrap(), 2);
+    }
+
+    #[test]
+    fn rename_path_from_untracked_source_preserves_destination_version() {
+        let (_dir, db) = test_db();
+        let drive = Uuid::new_v4();
+        db.insert(&MetadataEntry::new(drive, "/store/target", false).with_etag("target"))
+            .unwrap();
+
+        let moved = db.rename_path("/store/source", "/store/target").unwrap();
+
+        assert_eq!(moved, 0);
+        assert_eq!(
+            db.query_by_path("/store/target").unwrap().unwrap().etag,
+            "target"
+        );
     }
 }
