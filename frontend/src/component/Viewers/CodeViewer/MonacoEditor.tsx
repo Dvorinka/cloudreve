@@ -1,6 +1,6 @@
 import { Box } from "@mui/material";
-import * as monaco from "monaco-editor/esm/vs/editor/editor.api";
-import * as monacoEditor from "monaco-editor/esm/vs/editor/editor.api";
+import * as monaco from "monaco-editor";
+import * as monacoEditor from "monaco-editor";
 import { useEffect, useMemo, useRef } from "react";
 import "./useWorker.ts";
 
