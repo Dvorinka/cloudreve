@@ -122,7 +122,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: linux-bins-${{ github.ref_name }}
-          path: binstage/
+          path: binstage/*
           retention-days: 1
           if-no-files-found: error
 
