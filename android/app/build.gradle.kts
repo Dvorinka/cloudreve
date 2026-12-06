@@ -7,7 +7,7 @@ plugins {
 
 android {
     namespace = "org.cloudreve.android"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.tdvorak.cloudreve"
