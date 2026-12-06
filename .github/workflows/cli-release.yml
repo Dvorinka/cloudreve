@@ -12,6 +12,9 @@ on:
 permissions:
   contents: write
 
+env:
+  GH_REPO: ${{ github.repository }}
+
 # Never cancel an in-flight release — a canceled run can leave the
 # GitHub release half-populated. Re-tags queue instead.
 concurrency:

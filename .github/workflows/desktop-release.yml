@@ -11,6 +11,9 @@ on:
 permissions:
   contents: write
 
+env:
+  GH_REPO: ${{ github.repository }}
+
 concurrency:
   group: desktop-release-${{ github.ref }}
   cancel-in-progress: false

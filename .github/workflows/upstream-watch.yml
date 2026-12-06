@@ -9,6 +9,9 @@ permissions:
   contents: read
   issues: write
 
+env:
+  GH_REPO: ${{ github.repository }}
+
 jobs:
   watch:
     runs-on: [self-hosted, linux, x64]
