@@ -9,5 +9,14 @@
     "vitepress": "^1.6.3",
     "vitepress-plugin-mermaid": "^2.0.17",
     "vitepress-plugin-tabs": "^0.9.0"
+  },
+  "overrides": {
+    "vite": "6.4.4",
+    "source-map-js": "1.2.2",
+    "rollup": "4.59.0",
+    "postcss": "8.5.18",
+    "nanoid": "3.3.18",
+    "lodash-es": "4.18.0",
+    "@vue/server-renderer": "3.5.42"
   }
 }
