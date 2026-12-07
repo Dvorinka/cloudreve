@@ -19,7 +19,7 @@ jobs:
 
       - name: Fetch upstream
         run: |
-          git remote add upstream https://github.com/cloudreve/cloudreve.git
+          git remote get-url upstream >/dev/null 2>&1 || git remote add upstream https://github.com/cloudreve/cloudreve.git
           git fetch upstream master
 
       - name: Check divergence
