@@ -1,7 +1,7 @@
 import { Box, DialogContent } from "@mui/material";
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { CSSTransition, SwitchTransition } from "react-transition-group";
 import { upsertStoragePolicy } from "../../../api/api";
 import { StoragePolicy } from "../../../api/dashboard";

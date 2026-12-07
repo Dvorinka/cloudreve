@@ -1,7 +1,7 @@
 import { Box } from "@mui/material";
 import * as React from "react";
 import { createContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { CSSTransition, SwitchTransition } from "react-transition-group";
 import { getOAuthClientDetail, upsertOAuthClient } from "../../../../api/api";
 import { GetOAuthClientResponse, OAuthClient } from "../../../../api/dashboard";

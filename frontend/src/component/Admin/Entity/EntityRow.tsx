@@ -1,7 +1,7 @@
 import { Box, Checkbox, IconButton, Link, Skeleton, TableCell, TableRow, Tooltip } from "@mui/material";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link as RouterLink } from "react-router-dom";
+import { Link as RouterLink } from "react-router";
 import { getEntityUrl } from "../../../api/api";
 import { Entity } from "../../../api/dashboard";
 import { EntityType } from "../../../api/explorer";

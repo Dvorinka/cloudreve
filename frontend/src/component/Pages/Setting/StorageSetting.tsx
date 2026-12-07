@@ -2,7 +2,7 @@ import { Box, FormControl, ListItemText, SelectChangeEvent, Stack, styled, Typog
 import { useSnackbar } from "notistack";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { getAllowedPolicies, sendUpdateUserSetting } from "../../../api/api.ts";
 import { StoragePolicyBrief } from "../../../api/explorer.ts";
 import { Capacity, UserSettings } from "../../../api/user.ts";

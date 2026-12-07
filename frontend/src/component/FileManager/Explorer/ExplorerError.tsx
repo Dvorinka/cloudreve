@@ -1,7 +1,7 @@
 import { Alert, AlertTitle, Box, BoxProps, Button, Typography } from "@mui/material";
 import React, { memo, useCallback, useContext, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { AppError, Code, Response } from "../../../api/request.ts";
 import { useAppDispatch, useAppSelector } from "../../../redux/hooks.ts";
 import { navigateToPath, retrySharePassword, unlockVault } from "../../../redux/thunks/filemanager.ts";

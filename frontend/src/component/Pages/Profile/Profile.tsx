@@ -10,7 +10,7 @@ import { Share } from "../../../api/explorer.ts";
 import { DenseSelect } from "../../Common/StyledComponents.tsx";
 import { SquareMenuItem } from "../../FileManager/ContextMenu/ContextMenu.tsx";
 import ShareCard from "../Shares/ShareCard.tsx";
-import { useParams } from "react-router-dom";
+import { useParams } from "react-router";
 import { ShareLinksInProfileLevel, User } from "../../../api/user.ts";
 import { loadUserInfo } from "../../../redux/thunks/session.ts";
 import { UserProfile } from "../../Common/User/UserPopover.tsx";

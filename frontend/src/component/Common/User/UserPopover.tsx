@@ -8,7 +8,7 @@ import { useAppDispatch } from "../../../redux/hooks.ts";
 import { loadUserInfo } from "../../../redux/thunks/session.ts";
 import MailOutlined from "../../Icons/MailOutlined.tsx";
 import HomeOutlined from "../../Icons/HomeOutlined.tsx";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import TimeBadge from "../TimeBadge.tsx";
 
 interface UserPopoverProps extends PopoverProps {

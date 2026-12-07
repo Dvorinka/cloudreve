@@ -15,7 +15,7 @@ import {
 import { bindPopover, usePopupState } from "material-ui-popup-state/hooks";
 import React, { forwardRef, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import { Link as RouterLink } from "react-router-dom";
+import { Link as RouterLink } from "react-router";
 import { FileResponse, Share } from "../../../api/explorer.ts";
 import { bindDelayedHover } from "../../../hooks/delayedHover.tsx";
 import { useAppDispatch, useAppSelector } from "../../../redux/hooks.ts";

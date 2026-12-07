@@ -1,7 +1,7 @@
 import { Box, Grid2 as Grid, Link, Typography, useMediaQuery, useTheme } from "@mui/material";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link as RouterLink } from "react-router-dom";
+import { Link as RouterLink } from "react-router";
 import { Entity } from "../../../../api/dashboard";
 import { EntityType } from "../../../../api/explorer";
 import { useAppDispatch } from "../../../../redux/hooks";

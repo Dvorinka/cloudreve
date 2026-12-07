@@ -12,7 +12,7 @@ import {
 } from "@mui/material";
 import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import { Link as RouterLink } from "react-router-dom";
+import { Link as RouterLink } from "react-router";
 import { GroupEnt } from "../../../../api/dashboard";
 import { GroupPermission } from "../../../../api/user";
 import Boolset from "../../../../util/boolset";

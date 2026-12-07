@@ -3,7 +3,7 @@ import { Box, Divider, IconButton, Link, Skeleton, Tooltip, Typography } from "@
 import Grid from "@mui/material/Grid2";
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { deleteStoragePolicy, getStoragePolicyDetail } from "../../../api/api";
 import { PolicyStatus, StoragePolicy } from "../../../api/dashboard";
 import { useAppDispatch } from "../../../redux/hooks";

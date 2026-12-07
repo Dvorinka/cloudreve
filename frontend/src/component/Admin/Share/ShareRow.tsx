@@ -1,7 +1,7 @@
 import { Box, Checkbox, IconButton, Link, Skeleton, TableCell, TableRow } from "@mui/material";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { Share } from "../../../api/dashboard";
 import { useAppDispatch } from "../../../redux/hooks";
 import { NoWrapTableCell, NoWrapTypography } from "../../Common/StyledComponents";

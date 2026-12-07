@@ -3,7 +3,7 @@ import { Box, Button, Link, Typography } from "@mui/material";
 import { enqueueSnackbar } from "notistack";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate, Link as RouterLink } from "react-router-dom";
+import { useNavigate, Link as RouterLink } from "react-router";
 import { CSSTransition, SwitchTransition } from "react-transition-group";
 import {
   getOauthAppRegistration,

@@ -5,7 +5,7 @@ import i18next from "i18next";
 import { enqueueSnackbar, MaterialDesignContent, SnackbarProvider } from "notistack";
 import { Suspense, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { Outlet } from "react-router-dom";
+import { Outlet } from "react-router";
 import { useRegisterSW } from "virtual:pwa-register/react";
 import FileIconSnackbar from "./component/Common/Snackbar/FileIconSnackbar.tsx";
 import LoadingSnackbar from "./component/Common/Snackbar/LoadingSnackbar.tsx";

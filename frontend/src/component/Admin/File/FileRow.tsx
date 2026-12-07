@@ -1,7 +1,7 @@
 import { Box, Checkbox, IconButton, Link, Skeleton, TableCell, TableRow, Tooltip } from "@mui/material";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { batchDeleteFiles, getFileUrl } from "../../../api/api";
 import { File } from "../../../api/dashboard";
 import { FileType, Metadata } from "../../../api/explorer";

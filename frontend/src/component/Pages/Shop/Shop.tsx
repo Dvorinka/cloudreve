@@ -3,7 +3,7 @@ import dayjs from "dayjs";
 import { useSnackbar } from "notistack";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router";
 import { checkoutSku, getCredit, getPaymentOrder, getShopSkus, purchaseSku } from "../../../api/api.ts";
 import { CreditInfo, ShopSku } from "../../../api/user.ts";
 import { useAppDispatch, useAppSelector } from "../../../redux/hooks.ts";

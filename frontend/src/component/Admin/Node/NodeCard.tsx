@@ -2,7 +2,7 @@ import { Box, Divider, IconButton, Skeleton, Typography } from "@mui/material";
 import Grid from "@mui/material/Grid2";
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { deleteNode } from "../../../api/api";
 import { Node, NodeStatus, NodeType } from "../../../api/dashboard";
 import { NodeCapability } from "../../../api/workflow";

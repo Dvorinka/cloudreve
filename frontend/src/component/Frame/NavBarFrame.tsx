@@ -2,7 +2,7 @@ import { Box, useMediaQuery, useTheme } from "@mui/material";
 import { createContext, useEffect } from "react";
 import { DndProvider } from "react-dnd";
 import { HTML5Backend } from "react-dnd-html5-backend";
-import { useLocation } from "react-router-dom";
+import { useLocation } from "react-router";
 import { setMobileDrawerOpen } from "../../redux/globalStateSlice.ts";
 import { useAppDispatch } from "../../redux/hooks.ts";
 import ContextMenu from "../FileManager/ContextMenu/ContextMenu.tsx";

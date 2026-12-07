@@ -2,7 +2,7 @@ import { Box, FormControl, Link, Typography, Button } from "@mui/material";
 import { useSnackbar } from "notistack";
 import { useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import { Link as RouterLink, useNavigate } from "react-router-dom";
+import { Link as RouterLink, useNavigate } from "react-router";
 import { sendReset } from "../../../api/api.ts";
 import { useAppDispatch } from "../../../redux/hooks.ts";
 import PageTitle from "../../../router/PageTitle.tsx";

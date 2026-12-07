@@ -1,7 +1,7 @@
 import { ChevronLeft } from "@mui/icons-material";
 import { Box, Fade, IconButton, styled, useMediaQuery, useTheme } from "@mui/material";
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { setDrawerOpen } from "../../../redux/globalStateSlice.ts";
 import { useAppDispatch } from "../../../redux/hooks.ts";
 import Logo from "../../Common/Logo.tsx";

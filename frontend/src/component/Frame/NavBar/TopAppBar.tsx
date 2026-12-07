@@ -10,7 +10,7 @@ import DarkThemeSwitcher from "./DarkThemeSwitcher.tsx";
 import NavBarMainActions from "./NavBarMainActions.tsx";
 import MusicPlayer from "../../Viewers/MusicPlayer/MusicPlayer.tsx";
 import { TaskListIconButton } from "../../Uploader/TaskListIconButton.tsx";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 import SessionManager from "../../../session";
 import { useContext, useState } from "react";
