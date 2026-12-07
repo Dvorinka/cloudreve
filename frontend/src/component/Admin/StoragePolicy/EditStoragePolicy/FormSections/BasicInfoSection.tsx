@@ -12,7 +12,7 @@ import {
 import { useSnackbar } from "notistack";
 import { useCallback, useContext, useMemo, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import { Link as RouterLink } from "react-router-dom";
+import { Link as RouterLink } from "react-router";
 import { createStoragePolicyCors, getOneDriveDriverRoot } from "../../../../../api/api";
 import { PolicyStatus, StoragePolicy } from "../../../../../api/dashboard";
 import { PolicyType } from "../../../../../api/explorer";

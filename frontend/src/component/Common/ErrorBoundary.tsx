@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { useRouteError } from "react-router-dom";
+import { useRouteError } from "react-router";
 
 function ErrorBoundary() {
   const error = useRouteError() as Error | undefined;

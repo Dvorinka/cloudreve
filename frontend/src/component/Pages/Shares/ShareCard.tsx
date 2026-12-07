@@ -17,7 +17,7 @@ import { useSnackbar } from "notistack";
 import { useCallback, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { useInView } from "react-intersection-observer";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { sendDeleteShare } from "../../../api/api.ts";
 import { FileResponse, FileType, Share } from "../../../api/explorer.ts";
 import { setActivityDialog } from "../../../redux/globalStateSlice.ts";

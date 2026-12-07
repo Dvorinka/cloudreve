@@ -1,7 +1,7 @@
 import { Box, Checkbox, IconButton, Link, Skeleton, TableCell, TableRow, Tooltip } from "@mui/material";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link as RouterLink, useNavigate } from "react-router-dom";
+import { Link as RouterLink, useNavigate } from "react-router";
 import { batchDeleteUser } from "../../../api/api";
 import { User, UserStatus } from "../../../api/dashboard";
 import { useAppDispatch } from "../../../redux/hooks";

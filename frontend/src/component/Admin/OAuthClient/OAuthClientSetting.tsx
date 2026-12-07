@@ -3,7 +3,7 @@ import Grid from "@mui/material/Grid2";
 import { useQueryState } from "nuqs";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { getOAuthClientList } from "../../../api/api";
 import { GetOAuthClientResponse } from "../../../api/dashboard";
 import { useAppDispatch } from "../../../redux/hooks";

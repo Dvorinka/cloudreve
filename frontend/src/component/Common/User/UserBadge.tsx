@@ -5,7 +5,7 @@ import { BadgeText, DefaultButton } from "../StyledComponents.tsx";
 import { usePopupState } from "material-ui-popup-state/hooks";
 import UserPopover from "./UserPopover.tsx";
 import { bindHover, bindPopover } from "material-ui-popup-state";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 
 export interface UserBadgeProps extends UserAvatarProps {

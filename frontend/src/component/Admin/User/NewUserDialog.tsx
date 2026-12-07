@@ -1,7 +1,7 @@
 import { DialogContent, Stack } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { upsertUser } from "../../../api/api";
 import { User, UserStatus } from "../../../api/dashboard";
 import { useAppDispatch } from "../../../redux/hooks";

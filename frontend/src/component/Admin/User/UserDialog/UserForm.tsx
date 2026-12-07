@@ -16,7 +16,7 @@ import {
 import { useSnackbar } from "notistack";
 import { useCallback, useContext, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { sendCalibrateUserStorage } from "../../../../api/api";
 import { UserStatus } from "../../../../api/dashboard";
 import { useAppDispatch } from "../../../../redux/hooks";

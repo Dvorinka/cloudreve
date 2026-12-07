@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { ConfigLoadState } from "../../../redux/siteConfigSlice.ts";
 import { setHeadlessFrameLoading } from "../../../redux/globalStateSlice.ts";
 import { loadSiteConfig } from "../../../redux/thunks/site.ts";
-import { Outlet } from "react-router-dom";
+import { Outlet } from "react-router";
 
 const SessionIntro = () => {
   const dispatch = useAppDispatch();

@@ -1,6 +1,6 @@
 import { Box, styled, useMediaQuery, useTheme } from "@mui/material";
 import { useContext, useEffect, useMemo, useState } from "react";
-import { Navigate, Outlet, useNavigation } from "react-router-dom";
+import { Navigate, Outlet, useNavigation } from "react-router";
 import { CSSTransition, SwitchTransition } from "react-transition-group";
 import { GroupPermission } from "../../../api/user.ts";
 import { useAppSelector } from "../../../redux/hooks.ts";

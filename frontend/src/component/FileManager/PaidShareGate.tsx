@@ -1,7 +1,7 @@
 import { Alert, Box, Button, Typography } from "@mui/material";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link as RouterLink } from "react-router-dom";
+import { Link as RouterLink } from "react-router";
 import { getCredit, purchaseShare } from "../../api/api.ts";
 import { CreditInfo } from "../../api/user.ts";
 import { Share } from "../../api/explorer.ts";

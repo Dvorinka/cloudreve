@@ -1,7 +1,7 @@
 import { DialogContent, FormControl, Stack } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { upsertGroup } from "../../../api/api";
 import { GroupEnt, StoragePolicy } from "../../../api/dashboard";
 import { GroupPermission } from "../../../api/user";

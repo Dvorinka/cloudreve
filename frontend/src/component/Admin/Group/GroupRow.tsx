@@ -1,7 +1,7 @@
 import { Box, IconButton, Link, Skeleton, TableRow, Tooltip } from "@mui/material";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link as RouterLink, useNavigate } from "react-router-dom";
+import { Link as RouterLink, useNavigate } from "react-router";
 import { deleteGroup, getGroupDetail } from "../../../api/api";
 import { GroupEnt } from "../../../api/dashboard";
 import { GroupPermission } from "../../../api/user";

@@ -2,7 +2,7 @@
 import i18next from "i18next";
 import { enqueueSnackbar } from "notistack";
 import { MutableRefObject, RefCallback } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation } from "react-router";
 import { FileResponse, Metadata } from "../api/explorer.ts";
 import { DefaultCloseAction } from "../component/Common/Snackbar/snackbar.tsx";
 

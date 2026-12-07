@@ -3,7 +3,7 @@ import { Button, Container, Grow } from "@mui/material";
 import * as React from "react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router";
 import ResponsiveTabs from "../../Common/ResponsiveTabs.tsx";
 import DavAccountList from "./DavAccountList.tsx";
 import Add from "../../Icons/Add.tsx";

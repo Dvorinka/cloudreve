@@ -1,7 +1,7 @@
 import { FormControl, Link, Typography } from "@mui/material";
 import { useContext } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import { Link as RouterLink } from "react-router-dom";
+import { Link as RouterLink } from "react-router";
 import SharesInput from "../../Common/SharesInput";
 import SettingForm from "../../../Pages/Setting/SettingForm";
 import { NoMarginHelperText, SettingSection, SettingSectionContent } from "../../Settings/Settings";

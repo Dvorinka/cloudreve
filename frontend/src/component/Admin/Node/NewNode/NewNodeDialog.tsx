@@ -3,7 +3,7 @@ import { grey } from "@mui/material/colors";
 import { useSnackbar } from "notistack";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { testNode, upsertNode } from "../../../../api/api";
 import { DownloaderProvider, Node, NodeStatus, NodeType } from "../../../../api/dashboard";
 import { useAppDispatch } from "../../../../redux/hooks";

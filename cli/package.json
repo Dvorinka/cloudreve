@@ -72,5 +72,12 @@
   "bugs": {
     "url": "https://github.com/cloudreve/cli/issues"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "overrides": {
+    "zod": "4.6.6",
+    "vite": "8.3.3",
+    "undici": "8.12.2",
+    "source-map-js": "1.2.2",
+    "cross-spawn": "7.1.1"
+  }
 }

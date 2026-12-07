@@ -16,7 +16,7 @@ import { bindPopover } from "material-ui-popup-state";
 import { bindTrigger, usePopupState } from "material-ui-popup-state/hooks";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { isAnyAdmin } from "../../../api/user.ts";
 import { useAppDispatch } from "../../../redux/hooks.ts";
 import { signout } from "../../../redux/thunks/session.ts";

@@ -3,7 +3,7 @@ import i18next from "i18next";
 import { useSnackbar } from "notistack";
 import { useEffect, useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import { Link as RouterLink, useNavigate } from "react-router-dom";
+import { Link as RouterLink, useNavigate } from "react-router";
 import { CSSTransition, SwitchTransition } from "react-transition-group";
 import { sendSinUp } from "../../../api/api.ts";
 import { AppError, Code } from "../../../api/request.ts";

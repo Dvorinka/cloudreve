@@ -17,7 +17,7 @@ import dayjs from "dayjs";
 import duration from "dayjs/plugin/duration";
 import { lazy, Suspense, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link as RouterLink } from "react-router-dom";
+import { Link as RouterLink } from "react-router";
 import { Task } from "../../../../api/dashboard";
 import { FileType } from "../../../../api/explorer";
 import { TaskStatus, TaskSummary, TaskType } from "../../../../api/workflow";

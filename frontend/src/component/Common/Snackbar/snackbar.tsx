@@ -2,7 +2,7 @@ import { Box, Button, IconButton, LinearProgress, Typography } from "@mui/materi
 import { closeSnackbar, SnackbarKey } from "notistack";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { FileResponse } from "../../../api/explorer.ts";
 import { Response } from "../../../api/request.ts";
 import {

@@ -17,7 +17,7 @@ import {
 import { useSnackbar } from "notistack";
 import React, { useEffect, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import {
   bindPhone,
   sendRevokeOAuthGrant,

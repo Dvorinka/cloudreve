@@ -1,7 +1,7 @@
 import { Box, CircularProgress, Typography } from "@mui/material";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { sendSSOExchange } from "../../../../api/api.ts";
 import { setHeadlessFrameLoading } from "../../../../redux/globalStateSlice.ts";
 import { useAppDispatch } from "../../../../redux/hooks.ts";

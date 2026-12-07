@@ -1,6 +1,6 @@
 import { Box } from "@mui/material";
 import { useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { setDesktopMountSetupDialog, setHeadlessFrameLoading } from "../../../../redux/globalStateSlice.ts";
 import { useAppDispatch } from "../../../../redux/hooks.ts";
 import { openDesktopCallback } from "../../../../redux/thunks/session.ts";
