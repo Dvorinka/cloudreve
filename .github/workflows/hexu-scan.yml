@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  security-events: write
 
 concurrency:
   group: hexu-scan-${{ github.ref }}
@@ -22,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Run HEXU CI scan
-        uses: Dvorinka/hexu@main
+        uses: Dvorinka/hexu@0e0120713ecb3c393a719392335e468797658727
         with:
           fail-on: critical
           upload: ${{ secrets.HEXU_TOKEN != '' }}
@@ -30,3 +31,14 @@ jobs:
           token: ${{ secrets.HEXU_TOKEN }}
           sarif: .cache/hexu.sarif
           sbom: .cache/hexu.cdx.json
+          upload-sarif: true
+
+      - name: Upload HEXU scan artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hexu-scan-${{ github.sha }}
+          path: |
+            .cache/hexu.sarif
+            .cache/hexu.cdx.json
+          if-no-files-found: warn
