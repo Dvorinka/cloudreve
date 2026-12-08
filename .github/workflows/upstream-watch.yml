@@ -24,10 +24,20 @@ jobs:
         working-directory: .
         run: '[ "$(git rev-parse --is-inside-work-tree 2>/dev/null || true)" = "true" ] || git -c core.bare=false config --worktree core.bare false'
 
+      - name: Ensure complete fork history
+        run: |
+          if [ "$(git rev-parse --is-shallow-repository 2>/dev/null || echo false)" = "true" ]; then
+            git fetch --unshallow origin
+          else
+            git fetch --tags --prune origin
+          fi
+          git fetch origin '+refs/heads/master:refs/remotes/origin/master'
+          echo "citation-scan commits: $(git rev-list --count origin/master)"
+
       - name: Fetch upstream backend (divergence report)
         run: |
           git remote add upstream https://github.com/cloudreve/cloudreve.git || true
-          git fetch --depth 200 upstream master
+          git fetch upstream master
 
       - name: Scan upstream repos and update tracking issue
         env:

@@ -72,13 +72,25 @@ def cited_numbers() -> set[int]:
     """Numbers referenced anywhere in tracked sources or commit history.
 
     The fork's convention is inline `(#NNNN)` / `upstream #NNNN` comments and
-    `upstream PR#NN` in commit messages for ported fixes.
+    `upstream PR#NN` in commit messages for ported fixes. Scan the default
+    branch explicitly: runner checkout implementations may otherwise provide
+    only a shallow detached HEAD even when `fetch-depth: 0` is requested.
     """
+    ref = "origin/master"
+    if subprocess.run(
+        ["git", "rev-parse", "--verify", ref], check=False,
+        capture_output=True, text=True,
+    ).returncode != 0:
+        ref = "HEAD"
+
     text = git(
-        "grep", "-hoE", "#[0-9]{3,5}", "--",
+        "grep", "-hoE", "#[0-9]{3,5}", ref, "--",
         "*.go", "*.ts", "*.tsx", "*.rs", "*.py", "*.md",
     )
-    text += git("log", "--format=%B", "-n", "3000")
+    text += git("log", "--format=%B", ref)
+    print(
+        f"citation scan: ref={ref}, commits={git('rev-list', '--count', ref).strip()}"
+    )
     return {int(n) for n in NUM_RE.findall(text)} | {
         int(n) for n in PR_NUM_RE.findall(text)
     }
