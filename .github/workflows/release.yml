@@ -211,6 +211,9 @@ jobs:
       - name: Create manifests and re-point floating tags
         run: |
           set -euo pipefail
+          # imagetools does not need a builder; KERN may inject BUILDX_BUILDER=kern
+          # even though this job never creates that builder.
+          unset BUILDX_BUILDER
           img="ghcr.io/dvorinka/cloudreve"
           tag="${{ github.ref_name }}"
           docker buildx imagetools create -t "$img:$tag" \
