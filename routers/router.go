@@ -26,6 +26,7 @@ import (
 	"github.com/cloudreve/Cloudreve/v4/service/setting"
 	sharesvc "github.com/cloudreve/Cloudreve/v4/service/share"
 	usersvc "github.com/cloudreve/Cloudreve/v4/service/user"
+	sentrygin "github.com/getsentry/sentry-go/gin"
 	"github.com/gin-contrib/cors"
 	"github.com/gin-contrib/gzip"
 	"github.com/gin-gonic/gin"
@@ -47,6 +48,8 @@ func newGinEngine(dep dependency.Dep) *gin.Engine {
 	r := gin.New()
 	r.ContextWithFallback = true
 	r.Use(gin.Recovery())
+	// Captures panics and 5xx handler errors, then repanics to Recovery.
+	r.Use(sentrygin.New(sentrygin.Options{Repanic: true}))
 	r.Use(middleware.InitializeHandling(dep))
 	if dep.ConfigProvider().System().Mode == conf.SlaveMode {
 		r.Use(middleware.InitializeHandlingSlave())
