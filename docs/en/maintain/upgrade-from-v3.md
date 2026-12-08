@@ -121,6 +121,12 @@ Please check if the `HashIDSalt` configuration item is configured in the V3 conf
 
 :::
 
+::: details Upgrade failed with `Failed to migrate: failed to create setting hash_id_salt: ... UNIQUE constraint failed: settings.name`
+
+This error means the V4 database was already initialized before the migration, so the `hash_id_salt` setting already exists. The migration tool expects an empty V4 database. Use a new empty database, or delete all existing V4 tables and data before retrying. If you restart the migration, also delete `migration_state.json` or use `--force-reset`.
+
+:::
+
 ::: details Upgrade failed with `Failed to migrate: failed creating schema resources: sql/schema: copy rows from old table "xxx" to new temporary table "new_xxx"`
 
 This error indicates that V4 and V3 are using the same database, and the data tables have conflicted. Please specify a new database in the V4 configuration file.

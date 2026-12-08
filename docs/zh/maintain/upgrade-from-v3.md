@@ -121,6 +121,12 @@ nano data/conf.ini
 
 :::
 
+::: details 升级报错 `Failed to migrate: failed to create setting hash_id_salt: ... UNIQUE constraint failed: settings.name`
+
+这一报错说明 V4 数据库在升级前已经初始化，`hash_id_salt` 设置项已经存在。升级工具要求使用空的 V4 数据库。请换用一个新的空数据库，或者先删除现有 V4 数据库中的所有数据表和数据后再重试。重新开始升级时，还需要删除 `migration_state.json` 文件，或使用 `--force-reset` 参数。
+
+:::
+
 ::: details 升级报错 `Failed to migrate: failed creating schema resources: sql/schema: copy rows from old table "xxx" to new temporary table "new_xxx"`
 
 这一报错说明 V4 和 V3 使用了同一个数据库，且数据表发生了冲突。请在 V4 的配置文件中指定一个新的数据库。
