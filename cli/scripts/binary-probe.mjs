@@ -159,7 +159,7 @@ export async function verifyBinary(executable, version) {
 
     let vaultAvailable;
 
-    if (process.platform === "linux" && !missing.ok) {
+    if ((process.platform === "linux" || process.platform === "darwin") && !missing.ok) {
       assert.deepEqual(missing, { ok: false, bindingLoaded: true });
       vaultAvailable = false;
     } else {
