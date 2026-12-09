@@ -26,6 +26,7 @@
 | **Server** | `docker run -d -p 5212:5212 -v backend_data:/cloudreve/data ghcr.io/dvorinka/cloudreve:latest` — or a standalone binary from [Releases](https://github.com/Dvorinka/cloudreve/releases) |
 | **Desktop** | Windows/macOS/Linux sync client — on-demand files, Explorer share menu, in-app updates: [latest desktop release](https://github.com/Dvorinka/cloudreve/releases/latest) |
 | **Android** | Signed APK (sideload) and AAB (Play): [android-v1.1.0](https://github.com/Dvorinka/cloudreve/releases/tag/android-v1.1.0) |
+| **CLI** | Terminal client (`cr` / `cloudreve-cli`) for Linux, macOS, Windows: `curl -fsSL https://raw.githubusercontent.com/Dvorinka/cloudreve/master/cli/install.sh \| sh` — see [cli/README.md](cli/README.md) |
 
 ## What this fork does differently
 

@@ -3,6 +3,7 @@ import { mkdtemp, chmod, symlink, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { State, endpoint, validateProfileName, validateConfig } from "../../src/platform/state.js";
+import { isCleartextRemote } from "../../src/connection.js";
 
 it("reads and atomically replaces private JSON while preserving invalid input for diagnosis", async () => {
   const dir = await mkdtemp(join(tmpdir(), "cr-state-"));
@@ -221,5 +222,20 @@ it("refuses an oversized replacement without destroying the prior readable state
     expect(await s.read("value.json", null)).toEqual({ saved: true });
   } finally {
     await rm(dir, { recursive: true });
+  }
+});
+
+it("flags only non-loopback http origins as cleartext", () => {
+  for (const origin of ["http://cloud.example", "http://192.168.1.10:5212", "http://10.0.0.2"]) {
+    expect(isCleartextRemote(origin)).toBe(true);
+  }
+
+  for (const origin of [
+    "https://cloud.example",
+    "http://localhost:5212",
+    "http://127.0.0.1:5212",
+    "http://[::1]:5212",
+  ]) {
+    expect(isCleartextRemote(origin)).toBe(false);
   }
 });

@@ -8,7 +8,7 @@ import {
   parseOAuthAuthorizationLink,
 } from "@cloudreve/sdk/session";
 import type { Context } from "../composition.js";
-import { endpoint, validateProfileName } from "../connection.js";
+import { endpoint, isCleartextRemote, validateProfileName } from "../connection.js";
 import { CliError } from "../output/errors.js";
 import { arg, flag, numberFlag } from "../input.js";
 
@@ -247,6 +247,12 @@ export async function authLogout(c: Context) {
 
 export async function authLogin(c: Context) {
   await c.ensureSupported();
+
+  if (isCleartextRemote(c.connection().endpoint)) {
+    await c.io.diagnostic(
+      `Warning: ${c.connection().endpoint} uses plain HTTP. Your password and session tokens will cross the network unencrypted; prefer an https:// server.\n`,
+    );
+  }
 
   const passwordInput =
     c.inv.flags.email ||

@@ -7,15 +7,25 @@ A command-line client for Cloudreve. File operations, transfers, shares, and acc
 > [!IMPORTANT]
 > Under active development. Features and interfaces may change. Stay tuned for updates.
 
-[Command reference](docs/usage.md) · [Contributing](docs/development.md) · [Releases](https://github.com/cloudreve/cli/releases) · [MIT](LICENSE)
+[Command reference](docs/usage.md) · [Contributing](docs/development.md) · [Releases](https://github.com/Dvorinka/cloudreve/releases) · [MIT](LICENSE)
 
 ## Install
 
+Linux and macOS:
+
 ```sh
-mise use -g github:cloudreve/cli@1.0.0
+curl -fsSL https://raw.githubusercontent.com/Dvorinka/cloudreve/master/cli/install.sh | sh
 ```
 
-[Download an archive](https://github.com/cloudreve/cli/releases/latest) for direct installation. Each release includes both executable names and SHA-256 checksums. No separate Node.js or Bun installation is required.
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/Dvorinka/cloudreve/master/cli/install.ps1 | iex
+```
+
+The installer picks the newest `cli-v*` release, verifies its SHA-256 checksum, and installs `cloudreve-cli` and `cr` on your PATH. Pin a version with `--version X.Y.Z` (`$env:CLOUDREVE_CLI_VERSION` on Windows); `install.sh --help` or the `install.ps1` header lists `--dir`, `--force`, and `--uninstall`.
+
+[Download an archive](https://github.com/Dvorinka/cloudreve/releases) manually if you prefer. Each release includes both executable names and SHA-256 checksums. No separate Node.js or Bun installation is required.
 
 ## Usage
 

@@ -52,10 +52,16 @@ jobs:
         shell: bash
         run: |
           set -e
-          gh release view "$TAG" >/dev/null 2>&1 || \
-            gh release create "$TAG" \
-              --title "Cloudreve CLI $TAG" \
-              --notes "Cloudreve CLI (cr) standalone binaries for Linux, macOS, and Windows."
+          # The three matrix legs race to create the release: try to create,
+          # and fall back to "it already exists" if another leg won. Never
+          # mark it Latest - that slot belongs to the server (v*) releases
+          # (README links, desktop updater).
+          gh release create "$TAG" --latest=false \
+            --title "Cloudreve CLI ${TAG#cli-v}" \
+            --notes "Cloudreve CLI (\`cr\` / \`cloudreve-cli\`) standalone binaries. Install: https://github.com/${GITHUB_REPOSITORY}/blob/master/cli/README.md#install" \
+            2>/dev/null || gh release view "$TAG" >/dev/null
+          # No --clobber: a published asset is never replaced. Re-run only the
+          # failed legs; a leg that already uploaded fails here on purpose.
           for f in .artifacts/release/*.tar.gz .artifacts/release/*.tar.gz.sha256; do
-            gh release upload "$TAG" "$f" --clobber
+            gh release upload "$TAG" "$f"
           done
