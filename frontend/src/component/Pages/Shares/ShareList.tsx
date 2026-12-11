@@ -1,10 +1,10 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Box, Button, Container, FormControl, Grid, ListItemText, SelectChangeEvent, Stack } from "@mui/material";
 import { useSnackbar } from "notistack";
 import { useTranslation } from "react-i18next";
 import PageHeader from "../PageHeader.tsx";
 import { getShares, sendDeleteShares } from "../../../api/api.ts";
-import { useAppDispatch } from "../../../redux/hooks.ts";
+import { useAppDispatch, useAppSelector } from "../../../redux/hooks.ts";
 import { confirmOperation } from "../../../redux/thunks/dialog.ts";
 import Nothing from "../../Common/Nothing.tsx";
 import { DefaultCloseAction } from "../../Common/Snackbar/snackbar.tsx";
@@ -29,6 +29,16 @@ const ShareList = () => {
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelectedIds] = useState<Set<string>>(new Set());
   const [saveLinkOpen, setSaveLinkOpen] = useState(false);
+  const lastUpdatedShare = useAppSelector((state) => state.globalState.lastUpdatedShare);
+
+  useEffect(() => {
+    if (!lastUpdatedShare) {
+      return;
+    }
+    setShares((prev) =>
+      prev.map((share) => (share.id === lastUpdatedShare.id ? { ...share, note: lastUpdatedShare.note } : share)),
+    );
+  }, [lastUpdatedShare]);
 
   const loadNextPage = useCallback(
     (originShares: Share[], token?: string, direction?: string) => () => {

@@ -48,6 +48,7 @@ const Dialogs = () => {
   const excalidrawViewer = useAppSelector((state) => state.globalState.excalidrawViewer);
   const directLinkManagement = useAppSelector((state) => state.globalState.directLinkManagementDialogOpen);
   const archivePreview = useAppSelector((state) => state.globalState.archiveViewer);
+  const modelViewer = useAppSelector((state) => state.globalState.modelViewer);
   const desktopMountSetup = useAppSelector((state) => state.globalState.desktopMountSetupDialogOpen);
 
   return (
@@ -77,7 +78,6 @@ const Dialogs = () => {
       <PdfViewer />
       <CustomViewer />
       <EpubViewer />
-      <ModelViewer />
       {showCreateArchive != undefined && <CreateArchive />}
       {showExtractArchive != undefined && <ExtractArchive />}
       {showRemoteDownload != undefined && <CreateRemoteDownload />}
@@ -88,6 +88,7 @@ const Dialogs = () => {
       {directLinkManagement != undefined && <DirectLinksControl />}
       <StoragePolicy />
       {archivePreview != undefined && <ArchivePreview />}
+      {modelViewer != undefined && <ModelViewer />}
       {desktopMountSetup != undefined && <DesktopMountSetup />}
       <AnnouncementDialog />
     </>

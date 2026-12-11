@@ -23,6 +23,8 @@ export interface SettingContextProps {
   formRef?: React.RefObject<HTMLFormElement>;
 }
 
+type SettingsLoadState = { status: "loading" | "ready" } | { status: "error"; error: unknown };
+
 const SavingFloatContainer = styled(Box)(({ theme }) => ({
   padding: theme.spacing(2),
   border: `1px solid ${theme.palette.divider}`,
@@ -74,14 +76,13 @@ export const SettingContext = createContext<SettingContextProps>({
 
 const SettingsWrapper = ({ settings, children }: SettingsWrapperProps) => {
   const dispatch = useAppDispatch();
-  const { t: _t } = useTranslation("dashboard");
+  const { t } = useTranslation("dashboard");
   const [values, setValues] = useState<{ [key: string]: string }>({});
   const [modifiedValues, setModifiedValues] = useState<{
     [key: string]: string;
   }>({});
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
-  const [reloadIndex, setReloadIndex] = useState(0);
+  const [loadState, setLoadState] = useState<SettingsLoadState>({ status: "loading" });
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const setSettings = (settings: { [key: string]: string }) => {
     setModifiedValues((prev) => ({ ...prev, ...settings }));
@@ -93,30 +94,41 @@ const SettingsWrapper = ({ settings, children }: SettingsWrapperProps) => {
   }, [modifiedValues, values]);
 
   useEffect(() => {
-    setLoading(true);
+    let active = true;
+    setLoadState({ status: "loading" });
     dispatch(
       getSettings({
         keys: settings,
       }),
     )
       .then((res) => {
+        if (!active) {
+          return;
+        }
         setValues(res);
         setModifiedValues(res);
-        setLoadError(false);
+        setLoadState({ status: "ready" });
       })
-      .catch(() => {
-        setLoadError(true);
-      })
-      .finally(() => {
-        setLoading(false);
+      .catch((error: unknown) => {
+        if (active) {
+          setLoadState({ status: "error", error });
+        }
       });
-  }, [settings, reloadIndex]);
+
+    return () => {
+      active = false;
+    };
+  }, [dispatch, settings, loadAttempt]);
 
   const revert = () => {
     setModifiedValues(values);
   };
 
   const submit = () => {
+    if (loadState.status !== "ready" || submitting) {
+      return;
+    }
+
     if (formRef.current) {
       if (!formRef.current.checkValidity()) {
         formRef.current.reportValidity();
@@ -158,10 +170,10 @@ const SettingsWrapper = ({ settings, children }: SettingsWrapperProps) => {
         <CSSTransition
           addEndListener={(node, done) => node.addEventListener("transitionend", done, false)}
           classNames="fade"
-          key={`${loading}`}
+          key={loadState.status}
         >
           <Box sx={{ mt: 3 }}>
-            {loading && (
+            {loadState.status === "loading" && (
               <Box
                 sx={{
                   pt: 20,
@@ -174,19 +186,23 @@ const SettingsWrapper = ({ settings, children }: SettingsWrapperProps) => {
                 <FacebookCircularProgress />
               </Box>
             )}
-            {!loading && loadError && (
+            {loadState.status === "error" && (
               <Alert
                 severity="error"
                 action={
-                  <Button color="inherit" size="small" onClick={() => setReloadIndex((v) => v + 1)}>
-                    {_t("settings.retry", { defaultValue: "Retry" })}
-                  </Button>
+                  <SecondaryButton
+                    color="inherit"
+                    size="small"
+                    onClick={() => setLoadAttempt((attempt) => attempt + 1)}
+                  >
+                    {t("application:uploader.retry")}
+                  </SecondaryButton>
                 }
               >
-                {_t("settings.loadFailed", { defaultValue: "Failed to load settings." })}
+                {loadState.error instanceof Error ? loadState.error.message : t("common:unknownError")}
               </Alert>
             )}
-            {!loading && !loadError && (
+            {loadState.status === "ready" && (
               <Box>
                 {children}
                 <SavingFloat in={showSaveButton} submitting={submitting} revert={revert} submit={submit} />

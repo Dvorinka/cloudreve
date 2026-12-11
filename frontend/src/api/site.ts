@@ -84,6 +84,7 @@ export interface CustomNavItem {
   url: string;
   icon: string;
   scope?: "public" | "user";
+  group_ids?: number[];
 }
 
 export interface CustomHTML {
