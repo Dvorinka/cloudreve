@@ -184,6 +184,7 @@ func (handler *Driver) extractMediaInfo(ctx context.Context, path string, opt *u
 	mediaInfoExpire := time.Now().Add(mediaInfoTTL)
 	thumbURL, err := handler.signSourceURL(
 		ctx,
+		http.MethodGet,
 		path,
 		&mediaInfoExpire,
 		opt,
