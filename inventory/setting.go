@@ -214,6 +214,11 @@ var (
 			Img:  "/static/img/viewers/excalidraw.svg",
 			Exts: []string{"excalidraw"},
 		},
+		{
+			Exts:  []string{"glb", "gltf", "fbx", "obj", "stl", "ply"},
+			Color: "#7e57c2",
+			Icon:  "model3d",
+		},
 	}
 
 	defaultFileViewers = []types.ViewerGroup{
@@ -303,8 +308,9 @@ var (
 				{
 					ID:          "model3d",
 					Type:        types.ViewerTypeBuiltin,
-					DisplayName: "fileManager.modelViewer",
-					Exts:        []string{"fbx", "obj", "gltf", "glb"},
+					DisplayName: "fileManager.model3dViewer",
+					Exts:        []string{"glb", "gltf", "fbx", "obj", "stl", "ply"},
+					MaxSize:     104857600,
 				},
 				{
 					ID:          "monaco",

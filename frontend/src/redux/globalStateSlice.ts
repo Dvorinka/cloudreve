@@ -148,6 +148,11 @@ export interface GlobalStateSlice {
   shareLinkDialogFile?: FileResponse;
   shareLinkDialogFiles?: FileResponse[];
   shareLinkDialogShare?: Share;
+  lastUpdatedShare?: {
+    id: string;
+    note?: string;
+    revision: number;
+  };
 
   // Version control dialog
   versionControlDialogOpen?: boolean;
@@ -831,6 +836,19 @@ export const globalStateSlice = createSlice({
     closeShareLinkDialog: (state) => {
       state.shareLinkDialogOpen = false;
     },
+    notifyShareUpdated: (
+      state,
+      action: PayloadAction<{
+        id: string;
+        note?: string;
+      }>,
+    ) => {
+      state.lastUpdatedShare = {
+        id: action.payload.id,
+        note: action.payload.note,
+        revision: (state.lastUpdatedShare?.revision ?? 0) + 1,
+      };
+    },
     setSidebar: (state, action: PayloadAction<{ open: boolean; target?: FileResponse | string }>) => {
       state.sidebarOpen = action.payload.open;
       state.sidebarTarget = action.payload.target;
@@ -1043,6 +1061,7 @@ export const {
   addShareInfo,
   setShareLinkDialog,
   closeShareLinkDialog,
+  notifyShareUpdated,
   setChangeIconDialog,
   closeChangeIconDialog,
   setTagsDialog,

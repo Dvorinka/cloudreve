@@ -1,4 +1,14 @@
-import { Box, Checkbox, Collapse, DialogContent, IconButton, Stack, Tooltip, useTheme } from "@mui/material";
+import {
+  Box,
+  Checkbox,
+  Collapse,
+  DialogContent,
+  IconButton,
+  Stack,
+  Tooltip,
+  Typography,
+  useTheme,
+} from "@mui/material";
 import dayjs from "dayjs";
 import { TFunction } from "i18next";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
@@ -15,6 +25,7 @@ import { FilledTextField, SmallFormControlLabel } from "../../../Common/StyledCo
 import DraggableDialog from "../../../Dialogs/DraggableDialog.tsx";
 import CopyOutlined from "../../../Icons/CopyOutlined.tsx";
 import Share from "../../../Icons/Share.tsx";
+import Tag from "../../../Icons/Tag.tsx";
 import { FileManagerIndex } from "../../FileManager.tsx";
 import ShareSettingContent, { downloadOptions, expireOptions, ShareSetting } from "./ShareSetting.tsx";
 
@@ -33,7 +44,15 @@ const lastUsedSetting = (privateByDefault: boolean): ShareSetting => {
   try {
     const raw = localStorage.getItem(shareSettingStorageKey);
     if (raw) {
-      return { ...initialSetting(privateByDefault), ...JSON.parse(raw) };
+      const {
+        password: _password,
+        use_custom_password: _use_custom_password,
+        slug: _slug,
+        use_custom_link: _use_custom_link,
+        note: _note,
+        ...rest
+      } = JSON.parse(raw) as Partial<ShareSetting>;
+      return { ...initialSetting(privateByDefault), ...rest };
     }
   } catch {
     // corrupted or unavailable storage falls back to defaults
@@ -43,7 +62,14 @@ const lastUsedSetting = (privateByDefault: boolean): ShareSetting => {
 
 const rememberSetting = (setting: ShareSetting) => {
   try {
-    const { password: _password, use_custom_password: _use_custom_password, slug: _slug, use_custom_link: _use_custom_link, ...rest } = setting;
+    const {
+      password: _password,
+      use_custom_password: _use_custom_password,
+      slug: _slug,
+      use_custom_link: _use_custom_link,
+      note: _note,
+      ...rest
+    } = setting;
     localStorage.setItem(shareSettingStorageKey, JSON.stringify(rest));
   } catch {
     // storage unavailable; remembering is best-effort
@@ -277,6 +303,23 @@ const ShareDialog = () => {
                           },
                         }}
                       />
+                      {setting.note?.trim() && (
+                        <Box
+                          sx={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 0.75,
+                            px: 0.5,
+                            color: "text.secondary",
+                            minWidth: 0,
+                          }}
+                        >
+                          <Tag sx={{ fontSize: 14, flexShrink: 0, opacity: 0.8 }} />
+                          <Typography variant="caption" noWrap>
+                            {setting.note.replace(/[\r\n]+/g, " ").trim()}
+                          </Typography>
+                        </Box>
+                      )}
                       {shareLinkPassword.password && (
                         <>
                           <Collapse in={!includePassword}>

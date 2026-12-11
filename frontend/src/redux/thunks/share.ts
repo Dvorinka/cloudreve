@@ -15,6 +15,7 @@ import { fileUpdated } from "../fileManagerSlice.ts";
 import {
   addShareInfo,
   closeShareReadme,
+  notifyShareUpdated,
   setManageShareDialog,
   setShareLinkDialog,
   setShareReadmeOpen,
@@ -30,6 +31,7 @@ export function createOrUpdateShareLink(
   files?: FileResponse[],
 ): AppThunk<Promise<string>> {
   return async (dispatch, getState) => {
+    const trimmedNote = setting.note?.replace(/[\r\n]+/g, " ").trim();
     const req: ShareCreateService = {
       uri: file.path,
       uris: files && files.length > 1 ? files.map((f) => f.path) : undefined,
@@ -42,7 +44,7 @@ export function createOrUpdateShareLink(
       allow_edit: setting.allow_edit,
       preview_only: setting.preview_only,
       upload_only: setting.upload_only,
-      note: setting.note?.trim() || undefined,
+      note: trimmedNote || undefined,
       price_points: setting.price_points ?? undefined,
       listed_publicly: setting.listed_publicly,
       slug: setting.slug?.trim() ?? "",
@@ -63,6 +65,7 @@ export function createOrUpdateShareLink(
     );
 
     if (existed) {
+      dispatch(notifyShareUpdated({ id: existed, note: trimmedNote || undefined }));
       const {
         globalState: { manageShareDialogOpen, manageShareDialogFile },
       } = getState();

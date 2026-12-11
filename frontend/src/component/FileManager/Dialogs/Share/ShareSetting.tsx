@@ -457,13 +457,19 @@ const ShareSettingContent = ({ setting, file, editing, onSettingChange }: ShareS
                 <FormControl variant="standard" fullWidth>
                   <FilledTextField
                     label={t("application:modals.shareNote")}
+                    placeholder={t("application:modals.shareNotePlaceholder")}
                     slotProps={{
                       htmlInput: {
                         maxLength: 255,
                       },
                     }}
                     value={setting.note ?? ""}
-                    onChange={(e) => onSettingChange({ ...setting, note: e.target.value })}
+                    onChange={(e) => {
+                      const val = e.target.value.replace(/[\r\n]+/g, " ");
+                      if (val.length <= 255) {
+                        onSettingChange({ ...setting, note: val });
+                      }
+                    }}
                   />
                 </FormControl>
               </AccordionDetails>

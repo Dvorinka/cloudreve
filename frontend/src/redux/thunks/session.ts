@@ -79,9 +79,10 @@ export function signout(): AppThunk<void> {
       "application:login.signingOut",
     );
 
-    router.navigate("/session");
     dispatch(closeMusicPlayer());
     SessionManager.signOutCurrent();
+    dispatch(updateSiteConfig());
+    router.navigate("/session");
   };
 }
 
