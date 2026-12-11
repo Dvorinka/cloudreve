@@ -85,6 +85,7 @@ type EntitySourceOptions struct {
 	Ctx                context.Context
 	IsThumb            bool
 	DisableCryptor     bool
+	Method             string
 	// MeterClaim is a signed traffic-metering claim embedded into
 	// self-served content URLs; empty disables metering.
 	MeterClaim string
@@ -165,6 +166,13 @@ func WithMeterClaim(claim string) EntitySourceOption {
 func WithDisableCryptor() EntitySourceOption {
 	return EntitySourceOptionFunc(func(option any) {
 		option.(*EntitySourceOptions).DisableCryptor = true
+	})
+}
+
+// WithMethod sets the HTTP method used when signing source URLs (e.g. GET, HEAD).
+func WithMethod(method string) EntitySourceOption {
+	return EntitySourceOptionFunc(func(option any) {
+		option.(*EntitySourceOptions).Method = method
 	})
 }
 
@@ -327,9 +335,22 @@ func (f *entitySource) Serve(w http.ResponseWriter, r *http.Request, opts ...Ent
 	}
 
 	if !f.IsLocal() {
-		// for non-local file, reverse-proxy the request
+		// for non-local file, reverse-proxy the request.
+		// Native thumbnail URLs from handler.Thumb() are always signed for GET,
+		// so HEAD requests for thumbnails must use GET upstream and omit the body.
+		isHeadRequest := r.Method == http.MethodHead
+		upstreamMethod := http.MethodGet
+		if isHeadRequest && !f.o.IsThumb {
+			upstreamMethod = http.MethodHead
+		}
+
 		expire := time.Now().Add(defaultUrlExpire)
-		u, err := f.Url(driver.WithForcePublicEndpoint(f.o.Ctx, false), WithNoInternalProxy(), WithExpire(&expire))
+		u, err := f.Url(
+			driver.WithForcePublicEndpoint(f.o.Ctx, false),
+			WithNoInternalProxy(),
+			WithExpire(&expire),
+			WithMethod(upstreamMethod),
+		)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -341,18 +362,16 @@ func (f *entitySource) Serve(w http.ResponseWriter, r *http.Request, opts ...Ent
 			return
 		}
 
-		// Presigned remote URLs are GET. Forwarding HEAD makes S3 (and
-		// compatible stores) answer 403, so WebDAV clients that probe with
-		// HEAD — Kodi's nfo scan among them — treat the file as missing
-		// (upstream cloudreve/cloudreve#3626).
-		if r.Method == http.MethodHead {
-			f.writeRemoteHead(w, r, target.String())
-			return
-		}
-
 		start := time.Now()
 		proxy := &httputil.ReverseProxy{
 			Director: func(request *http.Request) {
+				if request.Method != upstreamMethod {
+					request.Method = upstreamMethod
+					request.Body = nil
+					request.GetBody = nil
+					request.ContentLength = 0
+					request.TransferEncoding = nil
+				}
 				request.URL.Scheme = target.Scheme
 				request.URL.Host = target.Host
 				request.URL.Path = target.Path
@@ -366,8 +385,12 @@ func (f *entitySource) Serve(w http.ResponseWriter, r *http.Request, opts ...Ent
 				response.Header.Del("Content-Disposition")
 				response.Header.Del("Cache-Control")
 
-				// If the response is successful, decrypt the body if needed
-				if response.StatusCode >= 200 && response.StatusCode < 300 {
+				// Discard upstream body when serving a client HEAD over a GET-signed URL (e.g. thumbnails)
+				if isHeadRequest && response.Request.Method != http.MethodHead {
+					_ = response.Body.Close()
+					response.Body = http.NoBody
+				} else if response.StatusCode >= 200 && response.StatusCode < 300 && response.Request.Method != http.MethodHead {
+					// If the response is successful, decrypt the body if needed
 					// Parse offset from Content-Range header if present
 					offset := parseContentRangeOffset(response.Header.Get("Content-Range"))
 
@@ -680,6 +703,7 @@ func (f *entitySource) Url(ctx context.Context, opts ...EntitySourceOption) (*En
 				IsDownload:  f.o.IsDownload,
 				Speed:       f.o.SpeedLimit,
 				DisplayName: displayName,
+				Method:      f.o.Method,
 			})
 		}
 		if err != nil {
@@ -753,7 +777,12 @@ func (f *entitySource) getRsc(pos int64) (io.ReadCloser, error) {
 		} else {
 			// Generate new URL and cache it
 			expire := now.Add(defaultUrlExpire)
-			u, err := f.Url(driver.WithForcePublicEndpoint(f.o.Ctx, false), WithNoInternalProxy(), WithExpire(&expire))
+			u, err := f.Url(
+				driver.WithForcePublicEndpoint(f.o.Ctx, false),
+				WithNoInternalProxy(),
+				WithExpire(&expire),
+				WithMethod(http.MethodGet),
+			)
 			if err != nil {
 				return nil, fmt.Errorf("failed to generate download url: %w", err)
 			}
@@ -825,97 +854,6 @@ func capExpireTime(expire *time.Time, min, max time.Duration) *time.Time {
 	}
 
 	return &cappedExpires
-}
-
-// contentRangeTotal reads the complete length from a Content-Range header
-// ("bytes 0-0/12345"). It returns false when the total is absent or "*".
-func contentRangeTotal(header string) (int64, bool) {
-	_, total, ok := strings.Cut(header, "/")
-	if !ok {
-		return 0, false
-	}
-	total = strings.TrimSpace(total)
-	if total == "" || total == "*" {
-		return 0, false
-	}
-	n, err := strconv.ParseInt(total, 10, 64)
-	if err != nil || n < 0 {
-		return 0, false
-	}
-	return n, true
-}
-
-// probePresignedHead checks a presigned GET URL with a one-byte range.
-// A successful upstream 200 or 206 becomes status 200 plus the object
-// length. contentLength is -1 when the upstream did not say how big the
-// object is. Other statuses pass through.
-func probePresignedHead(ctx context.Context, client *http.Client, rawURL string) (status int, contentLength int64, contentType string, err error) {
-	if client == nil {
-		client = http.DefaultClient
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return 0, -1, "", err
-	}
-	req.Header.Set("Range", "bytes=0-0")
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, -1, "", err
-	}
-	defer resp.Body.Close()
-	// A store that ignores Range would otherwise stream the whole object.
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-
-	contentType = resp.Header.Get("Content-Type")
-	switch {
-	case resp.StatusCode == http.StatusPartialContent:
-		total, ok := contentRangeTotal(resp.Header.Get("Content-Range"))
-		if !ok {
-			total = -1
-		}
-		return http.StatusOK, total, contentType, nil
-	case resp.StatusCode == http.StatusRequestedRangeNotSatisfiable:
-		// bytes=0-0 does not overlap an empty object. The object is there.
-		return http.StatusOK, 0, contentType, nil
-	case resp.StatusCode >= 200 && resp.StatusCode < 300:
-		n := resp.ContentLength
-		if n < 0 {
-			if v := resp.Header.Get("Content-Length"); v != "" {
-				parsed, perr := strconv.ParseInt(v, 10, 64)
-				if perr == nil && parsed >= 0 {
-					n = parsed
-				}
-			}
-		}
-		return http.StatusOK, n, contentType, nil
-	default:
-		return resp.StatusCode, -1, "", nil
-	}
-}
-
-func (f *entitySource) writeRemoteHead(w http.ResponseWriter, r *http.Request, rawURL string) {
-	// f.o.Ctx is the caller context used to sign the URL. The probe itself
-	// must follow the HTTP request so a client disconnect cancels it.
-	status, length, contentType, err := probePresignedHead(r.Context(), nil, rawURL)
-	if err != nil {
-		if f.l != nil {
-			f.l.Error("WebDAV HEAD probe failed: %s", err)
-		}
-		http.Error(w, "upstream request failed", http.StatusBadGateway)
-		return
-	}
-	// The database size is the plaintext length clients will receive from
-	// GET. Prefer it once the store has confirmed the object exists.
-	if status == http.StatusOK && f.e != nil && f.e.Size() > 0 {
-		length = f.e.Size()
-	}
-	if contentType != "" {
-		w.Header().Set("Content-Type", contentType)
-	}
-	if length >= 0 {
-		w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
-	}
-	w.WriteHeader(status)
 }
 
 // checkPreconditions evaluates request preconditions and reports whether a precondition
