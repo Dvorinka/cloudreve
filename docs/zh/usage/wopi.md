@@ -55,17 +55,19 @@ docker run -t -d -p 127.0.0.1:9980:9980 \
 
 OnlyOffice 在 6.4 版本后支持了 WOPI 协议，请参考 官方文档 部署你的 [OnlyOffice](https://helpcenter.onlyoffice.com/) 实例。推荐使用 [Docker-DocumentServer](https://github.com/ONLYOFFICE/Docker-DocumentServer) 来快速部署。
 
-参考 [官方文档](https://helpcenter.onlyoffice.com/installation/docs-developer-configuring.aspx#WOPI) 配置 OnlyOffice 开启 WOPI 功能。如果使用 Docker，可在创建 Contianer 时指定 `WOPI_ENABLED` 为 `true` 来开启：
+参考 [官方文档](https://helpcenter.onlyoffice.com/installation/docs-developer-configuring.aspx#WOPI) 配置 OnlyOffice 开启 WOPI 功能。如果使用 Docker，可在创建 Container 时指定 `WOPI_ENABLED` 为 `true` 来开启；在 **OnlyOffice 10.0 及以上版本**中，还需通过 `IP_FILTER_RULES` 显式放行 Cloudreve 站点的域名或 IP：
 
 ```sh
-docker run -i -t -d -p 8080:80 -e WOPI_ENABLED=true onlyoffice/documentserver
+docker run -i -t -d -p 8080:80 \
+  -e WOPI_ENABLED=true \
+  -e IP_FILTER_RULES="allow <你的 Cloudreve 域名或 IP>; deny all" \
+  onlyoffice/documentserver
 ```
 
 ::: warning
 
-OnlyOffice DocumentServer 10.0 及以上版本会拒绝连接到未列入出站 IP 过滤器的主机，并返回 `Access forbidden`。请将你的 Cloudreve 服务器 IP 地址加入 DocumentServer 配置中的 `services.CoAuthoring.ipfilter.rules`（例如 `/etc/onlyoffice/documentserver/local.json`，详见 [OnlyOffice 官方文档](https://helpcenter.onlyoffice.com/docs/installation/docs-developer-configuring.aspx)），然后重启 DocumentServer 服务。
-
-在旧版本中，OnlyOffice 不支持过滤 WOPI 请求来源。如果你有对公使用需求，请通过外部应用防火墙检查预览页面请求中 `wopisrc` 参数是否为预期的 Cloudreve 站点。
+- **OnlyOffice 10.0 及以上版本**：默认启用了 `wopi.requireIpFilterRule`（要求 WOPI 目标地址必须命中显式白名单规则，默认的通配符 `*` 规则会被拒绝）。如果未配置 `IP_FILTER_RULES` 或未在 `/etc/onlyoffice/documentserver/local.json` 的 `services.CoAuthoring.ipfilter.rules` 中显式添加 Cloudreve 站点的域名或 IP，打开文档时会出现 **`Access forbidden`（403）** 错误（参见 OnlyOffice [IP 过滤配置文档](https://helpcenter.onlyoffice.com/docs/configuration/enterprise/docker/configure-ipfilter)）。
+- **OnlyOffice 10.0 以下版本**：默认不过滤 WOPI 请求来源，如果你有对公使用需求，请通过外部应用防火墙检查预览页面请求中 `wopisrc` 参数是否为预期的 Cloudreve 站点。
 
 :::
 
