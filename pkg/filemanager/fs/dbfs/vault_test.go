@@ -8,6 +8,7 @@ import (
 
 	"github.com/cloudreve/Cloudreve/v4/ent"
 	"github.com/cloudreve/Cloudreve/v4/ent/enttest"
+	entfile "github.com/cloudreve/Cloudreve/v4/ent/file"
 	"github.com/cloudreve/Cloudreve/v4/inventory"
 	"github.com/cloudreve/Cloudreve/v4/inventory/types"
 	"github.com/cloudreve/Cloudreve/v4/pkg/boolset"
@@ -209,4 +210,27 @@ func TestVaultShareCreationBlocked(t *testing.T) {
 	inside, err = f.IsInPrivateSpace(ctx, normalFile)
 	require.NoError(t, err)
 	require.False(t, inside)
+}
+
+func TestVaultDeleteLockedRootRejected(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:"+t.Name()+"?mode=memory&cache=shared")
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	_, vault, secret, f, _ := vaultFixture(t, client)
+	ctx := context.Background()
+
+	vaultFile := newFile(nil, vault)
+	vaultFile.OwnerModel = f.user
+	t.Cleanup(vaultFile.Recycle)
+
+	// Hard-deleting a locked vault root must fail with ErrVaultLocked and leave
+	// both the vault root and its contents untouched.
+	_, _, err := f.deleteFiles(ctx, []*File{vaultFile}, nil, nil)
+	require.ErrorIs(t, err, ErrVaultLocked)
+
+	exists, err := client.File.Query().Where(entfile.ID(vault.ID)).Exist(ctx)
+	require.NoError(t, err)
+	require.True(t, exists)
+	exists, err = client.File.Query().Where(entfile.ID(secret.ID)).Exist(ctx)
+	require.NoError(t, err)
+	require.True(t, exists)
 }
