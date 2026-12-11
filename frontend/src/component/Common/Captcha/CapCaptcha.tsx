@@ -15,22 +15,19 @@ import { Box, useTheme } from "@mui/material";
 // Cap Widget URLs. hashwx.wasm ships with @cap.js/wasm 0.0.8+ and must follow
 // the same asset source as cap_wasm_bg.wasm (cloudreve/cloudreve#3617).
 const CAP_WASM_UNPKG_URL = "https://unpkg.com/@cap.js/wasm/browser/cap_wasm_bg.wasm";
-const CAP_WASM_JSDELIVR_URL = "https://cdn.jsdelivr.net/npm/@cap.js/wasm/browser/cap_wasm_bg.wasm";
 const CAP_HASHWX_UNPKG_URL = "https://unpkg.com/@cap.js/wasm/browser/hashwx.wasm";
-const CAP_HASHWX_JSDELIVR_URL = "https://cdn.jsdelivr.net/npm/@cap.js/wasm/browser/hashwx.wasm";
 const CAP_WIDGET_UNPKG_URL = "https://unpkg.com/@cap.js/widget";
 const CAP_WIDGET_JSDELIVR_URL = "https://cdn.jsdelivr.net/npm/@cap.js/widget";
 
 export interface CapAssetURLs {
-  wasm: string;
-  hashwx: string;
+  wasm?: string;
+  hashwx?: string;
   widget: string;
 }
 
 // capAssetURLs picks the widget, proof-of-work wasm, and HashWX wasm from the
-// same origin. Older Cap instances that do not serve hashwx.wasm fail that
-// one request; leaving it on a public CDN would keep a dependency the
-// self-hosted setting exists to remove.
+// same origin. For the default jsDelivr CDN, wasm/hashwx are left undefined so
+// the widget loads its own version-matched WASM assets.
 export function capAssetURLs(assetServer: string | undefined, instanceURL: string | undefined): CapAssetURLs {
   const base = (instanceURL || "").replace(/\/$/, "");
   if (assetServer === "instance" && base) {
@@ -48,8 +45,6 @@ export function capAssetURLs(assetServer: string | undefined, instanceURL: strin
     };
   }
   return {
-    wasm: CAP_WASM_JSDELIVR_URL,
-    hashwx: CAP_HASHWX_JSDELIVR_URL,
     widget: CAP_WIDGET_JSDELIVR_URL,
   };
 }
@@ -178,12 +173,20 @@ const CapCaptcha = ({ onStateChange, generation, fullWidth, ...rest }: CapProps 
       return;
     }
 
-    // Set both wasm URLs before the widget script loads. The widget reads
-    // CAP_CUSTOM_HASHWX_URL for the HashWX proof-of-work module and otherwise
-    // falls back to jsDelivr (cloudreve/cloudreve#3617).
+    // Set both wasm URLs before the widget script loads. For the default
+    // jsDelivr CDN, remove custom overrides so the widget loads its own
+    // version-matched WASM assets (cloudreve/cloudreve#3617).
     const assets = capAssetURLs(capAssetServer, capInstanceURL);
-    window.CAP_CUSTOM_WASM_URL = assets.wasm;
-    window.CAP_CUSTOM_HASHWX_URL = assets.hashwx;
+    if (assets.wasm) {
+      window.CAP_CUSTOM_WASM_URL = assets.wasm;
+    } else {
+      delete window.CAP_CUSTOM_WASM_URL;
+    }
+    if (assets.hashwx) {
+      window.CAP_CUSTOM_HASHWX_URL = assets.hashwx;
+    } else {
+      delete window.CAP_CUSTOM_HASHWX_URL;
+    }
 
     const scriptId = "cap-widget-script";
     let script = document.getElementById(scriptId) as HTMLScriptElement;

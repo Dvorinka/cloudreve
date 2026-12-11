@@ -81,7 +81,6 @@ const AnnouncementDialog = () => {
             darkMode={theme.palette.mode === "dark"}
             readOnly={true}
             onChange={() => {}}
-            initialValue={content}
           />
         </Suspense>
       </DialogContent>

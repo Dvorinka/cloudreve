@@ -14,6 +14,7 @@ import (
 	"github.com/cloudreve/Cloudreve/v4/pkg/boolset"
 	"github.com/cloudreve/Cloudreve/v4/pkg/conf"
 	"github.com/cloudreve/Cloudreve/v4/pkg/hashid"
+	"github.com/cloudreve/Cloudreve/v4/pkg/logging"
 	"github.com/stretchr/testify/require"
 )
 
@@ -127,7 +128,7 @@ func TestDeleteFilesBatched(t *testing.T) {
 	ctx := context.Background()
 
 	group := client.Group.Create().SetName("deleters").SetPermissions(&boolset.BooleanSet{}).SaveX(ctx)
-	user := client.User.Create().SetEmail("del@example.com").SetNick("del").SetGroup(group).SaveX(ctx)
+	user := client.User.Create().SetEmail("del@example.com").SetNick("del").SetStorage(30).SetGroup(group).SaveX(ctx)
 	policy := client.StoragePolicy.Create().SetName("local").SetType("local").SaveX(ctx)
 	root := client.File.Create().SetName(inventory.RootFolderName).SetType(int(types.FileTypeFolder)).SetOwner(user).SaveX(ctx)
 
@@ -140,7 +141,7 @@ func TestDeleteFilesBatched(t *testing.T) {
 
 	for _, fm := range []*ent.File{leaf, f1, f2} {
 		client.Entity.Create().
-			SetType(1).SetSource("src").SetSize(10).
+			SetType(1).SetSource("src").SetSize(10).SetReferenceCount(1).
 			SetStoragePolicyEntities(policy.ID).
 			AddFileIDs(fm.ID).
 			SaveX(ctx)
@@ -148,24 +149,24 @@ func TestDeleteFilesBatched(t *testing.T) {
 
 	fc := inventory.NewFileClient(client, conf.SQLiteDB, nil)
 	uc := inventory.NewUserClient(client)
-	txFc, tx, txCtx, err := inventory.WithTx(ctx, fc)
+	_, tx, txCtx, err := inventory.WithTx(ctx, fc)
 	require.NoError(t, err)
-	txCtx = context.WithValue(txCtx, inventory.LoadFileEntity{}, true)
 
-	// Targets: dir wrapped as *File with entities edge loaded.
-	dirModel := client.File.Query().WithEntities().Where(entfile.IDEQ(dir.ID)).OnlyX(txCtx)
+	dirModel := client.File.Query().Where(entfile.IDEQ(dir.ID)).OnlyX(txCtx)
 	dirFile := newFile(nil, dirModel)
 	dirFile.OwnerModel = user
 
 	user = client.User.Query().WithGroup().Where(entuser.IDEQ(user.ID)).OnlyX(txCtx)
-	f := &DBFS{user: user}
-	targets := map[Navigator][]*File{
-		&myNavigator{baseNavigator: newBaseNavigator(txFc, defaultFilter, user, nil, nil), user: user, fileClient: txFc, userClient: uc}: {dirFile},
+	f := &DBFS{
+		user:       user,
+		fileClient: fc,
+		userClient: uc,
+		l:          logging.NewConsoleLogger(logging.LevelError),
 	}
 
-	stale, diff, indexToDelete, err := f.deleteFiles(txCtx, targets, txFc, nil)
+	stale, indexToDelete, err := f.deleteFiles(txCtx, []*File{dirFile}, nil, nil)
 	require.NoError(t, err)
-	require.NoError(t, inventory.Commit(tx))
+	require.NoError(t, inventory.CommitWithStorageDiff(txCtx, tx, f.l, uc))
 
 	// dir, sub, leaf, f1, f2 all deleted; root survives.
 	remaining := client.File.Query().AllX(ctx)
@@ -173,7 +174,8 @@ func TestDeleteFilesBatched(t *testing.T) {
 	require.Equal(t, root.ID, remaining[0].ID)
 	require.ElementsMatch(t, []int{dir.ID, sub.ID, leaf.ID, f1.ID, f2.ID}, indexToDelete)
 	require.Len(t, stale, 3)
-	require.Equal(t, int64(-30), diff[user.ID])
+	updatedUser := client.User.GetX(ctx, user.ID)
+	require.Equal(t, int64(0), updatedUser.Storage)
 }
 
 func TestWalkDepthLimit(t *testing.T) {

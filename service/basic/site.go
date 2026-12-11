@@ -266,9 +266,8 @@ func (s *GetSettingService) GetSiteConfig(c *gin.Context) (*SiteConfig, error) {
 	reCaptcha := settings.ReCaptcha(c)
 	capCaptcha := settings.CapCaptcha(c)
 	appSetting := settings.AppSetting(c)
-	// User-scoped links stay out of the anonymous payload (#3578). The
-	// sidebar also filters them, but the URLs must not ship in public JSON.
-	customNavItems := visibleCustomNavItems(settings.CustomNavItems(c), u == nil || inventory.IsAnonymousUser(u))
+	// Group-restricted and legacy user-scoped links stay out of unauthorized payloads (#3578).
+	customNavItems := filterCustomNavItems(settings.CustomNavItems(c), u)
 	customHTML := settings.CustomHTML(c)
 	shareDefaults := settings.ShareDefaults(c)
 	paymentCfg := settings.Payment(c)
@@ -305,23 +304,58 @@ func (s *GetSettingService) GetSiteConfig(c *gin.Context) (*SiteConfig, error) {
 	}, nil
 }
 
-// visibleCustomNavItems drops scope=user entries for anonymous visitors.
-// Empty scope and "public" stay visible. A nil result omits the JSON field.
-func visibleCustomNavItems(items []setting.CustomNavItem, anonymous bool) []setting.CustomNavItem {
-	if !anonymous {
-		return items
+func resolveUserGroupIDs(u *ent.User) []int {
+	if u == nil {
+		return []int{inventory.AnonymousGroupID}
 	}
-	visible := make([]setting.CustomNavItem, 0, len(items))
+	var ids []int
+	for _, id := range inventory.GroupIDsOf(u) {
+		if id > 0 && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	if u.GroupUsers > 0 && !slices.Contains(ids, u.GroupUsers) {
+		ids = append(ids, u.GroupUsers)
+	}
+	if len(ids) == 0 {
+		return []int{inventory.AnonymousGroupID}
+	}
+	return ids
+}
+
+// filterCustomNavItems filters custom sidebar links by GroupIDs (supporting
+// primary and unexpired membership groups, redacting GroupIDs from the output)
+// while preserving backwards compatibility with legacy scope="user" entries.
+func filterCustomNavItems(items []setting.CustomNavItem, u *ent.User) []setting.CustomNavItem {
+	if len(items) == 0 {
+		return []setting.CustomNavItem{}
+	}
+
+	groupIDs := resolveUserGroupIDs(u)
+	isAnonymous := u == nil || inventory.IsAnonymousUser(u)
+	filtered := make([]setting.CustomNavItem, 0, len(items))
 	for _, item := range items {
-		if item.Scope == "user" {
+		if len(item.GroupIDs) > 0 {
+			matched := false
+			for _, gid := range groupIDs {
+				if slices.Contains(item.GroupIDs, gid) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+			// GroupIDs supersedes legacy Scope; clear stale Scope so the frontend
+			// sidebar does not re-filter an anonymous-allowed item.
+			item.Scope = ""
+		} else if item.Scope == "user" && isAnonymous {
 			continue
 		}
-		visible = append(visible, item)
+		item.GroupIDs = nil
+		filtered = append(filtered, item)
 	}
-	if len(visible) == 0 {
-		return nil
-	}
-	return visible
+	return filtered
 }
 
 // taskNodesForUser returns the nodes a user may target for tasks: active

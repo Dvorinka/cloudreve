@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path"
@@ -306,25 +307,37 @@ func (handler *Driver) Thumb(ctx context.Context, expire *time.Time, ext string,
 
 // Source 获取外链URL
 func (handler *Driver) Source(ctx context.Context, e fs.Entity, args *driver.GetSourceArgs) (string, error) {
-	var contentDescription *string
-	if args.IsDownload {
-		encodedFilename := url.PathEscape(args.DisplayName)
-		contentDescription = aws.String(fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`,
-			encodedFilename, encodedFilename))
-	}
-
-	req, _ := handler.svc.GetObjectRequest(
-		&s3.GetObjectInput{
-			Bucket:                     &handler.policy.BucketName,
-			Key:                        aws.String(e.Source()),
-			ResponseContentDisposition: contentDescription,
-		})
-
 	ttl := time.Duration(604800) * time.Second // 7 days
 	if args.Expire != nil {
 		ttl = time.Until(*args.Expire)
 	}
-	signedURL, err := req.Presign(ttl)
+
+	var (
+		signedURL string
+		err       error
+	)
+	if args.HTTPMethod() == http.MethodHead {
+		req, _ := handler.svc.HeadObjectRequest(&s3.HeadObjectInput{
+			Bucket: &handler.policy.BucketName,
+			Key:    aws.String(e.Source()),
+		})
+		signedURL, err = req.Presign(ttl)
+	} else {
+		var contentDescription *string
+		if args.IsDownload {
+			encodedFilename := url.PathEscape(args.DisplayName)
+			contentDescription = aws.String(fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`,
+				encodedFilename, encodedFilename))
+		}
+
+		req, _ := handler.svc.GetObjectRequest(
+			&s3.GetObjectInput{
+				Bucket:                     &handler.policy.BucketName,
+				Key:                        aws.String(e.Source()),
+				ResponseContentDisposition: contentDescription,
+			})
+		signedURL, err = req.Presign(ttl)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -400,6 +413,7 @@ func (handler *Driver) Token(ctx context.Context, uploadSession *fs.UploadSessio
 		Key:      &file.Props.SavePath,
 		UploadId: res.UploadId,
 	})
+	signedReq.HTTPRequest.Header.Set("Content-Type", "application/octet-stream")
 
 	signedURL, err := signedReq.Presign(time.Until(uploadSession.Props.ExpireAt))
 	if err != nil {
@@ -420,6 +434,7 @@ func (handler *Driver) Token(ctx context.Context, uploadSession *fs.UploadSessio
 // input: it puts "content-length" into X-Amz-SignedHeaders, and Ceph RGW (as
 // well as proxies that alter or drop Content-Length) then rejects the browser's
 // PUT with 403 AccessDenied (upstream cloudreve/cloudreve#3606).
+// Content-Type is explicitly signed to match the client's application/octet-stream header.
 func (handler *Driver) uploadPartURL(key, uploadID string, partNumber int64, ttl time.Duration) (string, error) {
 	signedReq, _ := handler.svc.UploadPartRequest(&s3.UploadPartInput{
 		Bucket:     &handler.policy.BucketName,
@@ -427,6 +442,7 @@ func (handler *Driver) uploadPartURL(key, uploadID string, partNumber int64, ttl
 		PartNumber: aws.Int64(partNumber),
 		UploadId:   &uploadID,
 	})
+	signedReq.HTTPRequest.Header.Set("Content-Type", "application/octet-stream")
 	return signedReq.Presign(ttl)
 }
 

@@ -23,20 +23,12 @@ const (
 
 func (f *fileClient) searchQuery(q *ent.FileQuery, args *SearchFileParameters, parents []*ent.File, ownerId int) *ent.FileQuery {
 	if len(parents) == 1 && parents[0] == nil {
-		// ownerId <= 0 skips the pin — the SharedWithMe union already
+		// ownerId < 0 skips the pin — the SharedWithMe union already
 		// scopes ownership and must not exclude other owners' grants.
-		if ownerId > 0 {
+		if ownerId >= 0 {
 			q = q.Where(file.OwnerID(ownerId))
 		}
 	}
-	// Parent membership is applied by childFileQuery. Repeating it here
-	// binds every parent id a second time, and PostgreSQL rejects the
-	// statement once one level holds ~32k folders
-	// (upstream cloudreve/cloudreve#3625).
-	// shortcut: one level above sqlParamLimit still fails (32766 on
-	// SQLite/MySQL, 34464 on PostgreSQL). Chunk the parent list inside
-	// GetChildFiles, before childFileQuery builds one IN, so walk and
-	// search both stay under the cap.
 
 	if args.FileIDs != nil {
 		if len(args.FileIDs) == 0 {
@@ -132,6 +124,18 @@ func (f *fileClient) searchQuery(q *ent.FileQuery, args *SearchFileParameters, p
 	return q
 }
 
+func (f *fileClient) scopedChildFileQuery(ctx context.Context, args *ListFileParameters, ownerID int, roots ...*ent.File) *ent.FileQuery {
+	query := withFileEagerLoading(ctx, f.childFileQuery(ownerID, args.SharedWithMe, args.AclSharedIDs, roots...))
+	if args.Search != nil {
+		searchOwnerID := ownerID
+		if args.SharedWithMe {
+			searchOwnerID = -1
+		}
+		query = f.searchQuery(query, args.Search, roots, searchOwnerID)
+	}
+	return query
+}
+
 // ChildFileQuery generates query for child file(s) of a given set of root
 func (f *fileClient) childFileQuery(ownerID int, isSymbolic bool, aclSharedIDs []int, root ...*ent.File) *ent.FileQuery {
 	rawQuery := f.client.File.Query()
@@ -213,17 +217,7 @@ func (f *fileClient) batchInConditionEntityID(pageSize, margin int, multiply int
 func (f *fileClient) cursorPagination(ctx context.Context, query *ent.FileQuery,
 	args *ListFileParameters, paramMargin int) ([]*ent.File, *PaginationResults, error) {
 	pageSize := capPageSize(f.maxSQlParam, args.PageSize, paramMargin)
-	query.Order(getFileOrderOption(args)...)
 	currentPage := 0
-	// Three types of query option
-	queryPaged := []*ent.FileQuery{
-		query.Clone().
-			Where(file.TypeEQ(int(types.FileTypeFolder))),
-		query.Clone().
-			Where(file.TypeEQ(int(types.FileTypeFile))),
-		query.Clone().
-			Where(file.TypeIn(int(types.FileTypeFolder), int(types.FileTypeFile))),
-	}
 
 	var (
 		pageToken *PageToken
@@ -235,7 +229,7 @@ func (f *fileClient) cursorPagination(ctx context.Context, query *ent.FileQuery,
 			return nil, nil, fmt.Errorf("invalid page token %q: %w", args.PageToken, err)
 		}
 	}
-	queryPaged = getFileCursorQuery(args, pageToken, queryPaged)
+	queryPaged := fileCursorQueries(query, args, pageToken)
 
 	// Use page size + 1 to determine if there are more items to come
 	queryPaged[0].Limit(pageSize + 1)
@@ -246,10 +240,6 @@ func (f *fileClient) cursorPagination(ctx context.Context, query *ent.FileQuery,
 		return nil, nil, err
 	}
 
-	nextStartWithFile := false
-	if pageToken != nil && pageToken.StartWithFile {
-		nextStartWithFile = true
-	}
 	if len(files) < pageSize+1 && len(queryPaged) > 1 && !args.MixedType && !args.FolderOnly {
 		queryPaged[1].Limit(pageSize + 1 - len(files))
 		filesContinue, err := queryPaged[1].
@@ -258,14 +248,14 @@ func (f *fileClient) cursorPagination(ctx context.Context, query *ent.FileQuery,
 			return nil, nil, err
 		}
 
-		nextStartWithFile = true
 		files = append(files, filesContinue...)
 	}
 
 	// More items to come
 	nextTokenStr := ""
 	if len(files) > pageSize {
-		lastItem := files[len(files)-2]
+		lastItem := files[pageSize-1]
+		nextStartWithFile := !args.MixedType && !args.FolderOnly && lastItem.Type == int(types.FileTypeFile)
 		nextToken, err := getFileNextPageToken(f.hasher, lastItem, args, nextStartWithFile)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to generate next page token: %w", err)
@@ -502,6 +492,15 @@ var fileCursorQuery = map[string]map[bool]func(token *PageToken) predicate.File{
 	},
 }
 
+func fileCursorQueries(query *ent.FileQuery, args *ListFileParameters, token *PageToken) []*ent.FileQuery {
+	query.Order(getFileOrderOption(args)...)
+	return getFileCursorQuery(args, token, []*ent.FileQuery{
+		query.Clone().Where(file.TypeEQ(int(types.FileTypeFolder))),
+		query.Clone().Where(file.TypeEQ(int(types.FileTypeFile))),
+		query.Clone().Where(file.TypeIn(int(types.FileTypeFolder), int(types.FileTypeFile))),
+	})
+}
+
 func getFileCursorQuery(args *ListFileParameters, token *PageToken, query []*ent.FileQuery) []*ent.FileQuery {
 	o := &sql.OrderTermOptions{}
 	getOrderTerm(args.Order)(o)
@@ -521,6 +520,8 @@ func getFileCursorQuery(args *ListFileParameters, token *PageToken, query []*ent
 		query = query[2:]
 	} else if args.FolderOnly {
 		query = query[0:1]
+	} else if len(query) > 2 {
+		query = query[:2]
 	}
 
 	if token != nil {
