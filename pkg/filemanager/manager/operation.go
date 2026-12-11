@@ -430,7 +430,7 @@ func (l *manager) CreateOrUpdateShare(ctx context.Context, paths []*fs.URI, args
 		AllowEdit:   args.AllowEdit,
 		PreviewOnly: args.PreviewOnly,
 		UploadOnly:  args.UploadOnly,
-		Note:        args.Note,
+		Note:        sanitizeShareNote(args.Note),
 	}
 
 	// Content audit: entities on policies with an audit endpoint are checked
@@ -459,6 +459,12 @@ func (l *manager) CreateOrUpdateShare(ctx context.Context, paths []*fs.URI, args
 	}
 
 	return share, nil
+}
+
+var shareNoteReplacer = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")
+
+func sanitizeShareNote(note string) string {
+	return strings.TrimSpace(shareNoteReplacer.Replace(note))
 }
 
 func (m *manager) TraverseFile(ctx context.Context, fileID int) (fs.File, error) {
