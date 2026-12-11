@@ -15,11 +15,14 @@ type TxOperator interface {
 
 type (
 	Tx struct {
-		tx          *ent.Tx
-		parent      *Tx
-		inherited   bool
-		finished    bool
-		storageDiff StorageDiff
+		tx              *ent.Tx
+		parent          *Tx
+		inherited       bool
+		finished        bool
+		committed       bool
+		storageDiff     StorageDiff
+		afterCommit     []func()
+		afterCompletion []func()
 	}
 
 	// TxCtx is the context key for inherited transaction
@@ -76,12 +79,72 @@ func (t *Tx) AppendStorageDiff(diff StorageDiff) {
 	}
 }
 
+// AfterCommit runs fn after the outermost transaction commits, or immediately
+// when there is no transaction. A rollback or failed commit discards fn.
+func AfterCommit(ctx context.Context, fn func()) {
+	tx := txFromContext(ctx)
+	if tx == nil {
+		fn()
+		return
+	}
+	if tx.finished {
+		if tx.committed {
+			fn()
+		}
+		return
+	}
+	tx.afterCommit = append(tx.afterCommit, fn)
+}
+
+// InTransaction reports whether ctx carries an unfinished outer transaction.
+func InTransaction(ctx context.Context) bool {
+	tx := txFromContext(ctx)
+	return tx != nil && !tx.finished
+}
+
+// AfterCompletion runs fn after the outer transaction finishes, including
+// rollback and failed commit. Without an active transaction it runs immediately.
+func AfterCompletion(ctx context.Context, fn func()) {
+	tx := txFromContext(ctx)
+	if tx == nil || tx.finished {
+		fn()
+		return
+	}
+	tx.afterCompletion = append(tx.afterCompletion, fn)
+}
+
+func txFromContext(ctx context.Context) *Tx {
+	tx, _ := ctx.Value(TxCtx{}).(*Tx)
+	if tx != nil {
+		for tx.inherited {
+			tx = tx.parent
+		}
+	}
+	return tx
+}
+
+func (t *Tx) runAfterCommit() {
+	callbacks := t.afterCommit
+	t.afterCommit = nil
+	for _, callback := range callbacks {
+		callback()
+	}
+}
+
+func (t *Tx) runAfterCompletion() {
+	callbacks := t.afterCompletion
+	t.afterCompletion = nil
+	for _, callback := range callbacks {
+		callback()
+	}
+}
+
 // WithTx wraps the given inventory client with a transaction.
 func WithTx[T TxOperator](ctx context.Context, c T) (T, *Tx, context.Context, error) {
 	var txClient *ent.Client
 	var txWrapper *Tx
 
-	if txInherited, ok := ctx.Value(TxCtx{}).(*Tx); ok && !txInherited.finished {
+	if txInherited := txFromContext(ctx); txInherited != nil && !txInherited.finished {
 		txWrapper = &Tx{inherited: true, tx: txInherited.tx, parent: txInherited}
 	} else {
 		tx, err := c.GetClient().Tx(ctx)
@@ -104,7 +167,7 @@ func InheritTx[T TxOperator](ctx context.Context, c T) (T, *Tx) {
 	var txClient *ent.Client
 	var txWrapper *Tx
 
-	if txInherited, ok := ctx.Value(TxCtx{}).(*Tx); ok && !txInherited.finished {
+	if txInherited := txFromContext(ctx); txInherited != nil && !txInherited.finished {
 		txWrapper = &Tx{inherited: true, tx: txInherited.tx, parent: txInherited}
 		txClient = txWrapper.tx.Client()
 		return c.SetClient(txClient).(T), txWrapper
@@ -115,8 +178,11 @@ func InheritTx[T TxOperator](ctx context.Context, c T) (T, *Tx) {
 
 func Rollback(tx *Tx) error {
 	if !tx.inherited {
+		err := tx.tx.Rollback()
 		tx.finished = true
-		return tx.tx.Rollback()
+		tx.afterCommit = nil
+		tx.runAfterCompletion()
+		return err
 	}
 
 	return nil
@@ -124,14 +190,26 @@ func Rollback(tx *Tx) error {
 
 func commit(tx *Tx) (bool, error) {
 	if !tx.inherited {
+		err := tx.tx.Commit()
 		tx.finished = true
-		return true, tx.tx.Commit()
+		if err != nil {
+			tx.afterCommit = nil
+			return true, err
+		}
+		tx.committed = true
+		return true, nil
 	}
 	return false, nil
 }
 
 func Commit(tx *Tx) error {
-	_, err := commit(tx)
+	committed, err := commit(tx)
+	if committed {
+		tx.runAfterCompletion()
+		if err == nil {
+			tx.runAfterCommit()
+		}
+	}
 	return err
 }
 
@@ -149,6 +227,9 @@ func Commit(tx *Tx) error {
 func CommitWithStorageDiff(ctx context.Context, tx *Tx, l logging.Logger, uc UserClient) error {
 	committed, err := commit(tx)
 	if err != nil {
+		if committed {
+			tx.runAfterCompletion()
+		}
 		return err
 	}
 
@@ -160,5 +241,7 @@ func CommitWithStorageDiff(ctx context.Context, tx *Tx, l logging.Logger, uc Use
 		l.Error("Failed to apply storage diff", "error", err)
 	}
 
+	tx.runAfterCompletion()
+	tx.runAfterCommit()
 	return nil
 }
