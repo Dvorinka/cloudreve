@@ -308,8 +308,9 @@ type CustomNavItem struct {
 	Name string `json:"name"`
 	URL  string `json:"url"`
 	// Scope limits display: "" or "public" shows to everyone, "user" only
-	// to logged-in accounts (#3578).
-	Scope string `json:"scope,omitempty"`
+	// to logged-in accounts (#3578). Kept for backwards compatibility when GroupIDs is empty.
+	Scope    string `json:"scope,omitempty"`
+	GroupIDs []int  `json:"group_ids,omitempty"`
 }
 
 type CustomHTML struct {
