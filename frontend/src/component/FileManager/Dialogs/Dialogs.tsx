@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import DeleteConfirmation from "./DeleteConfirmation.tsx";
 import DesktopMountSetup from "./DesktopMountSetup.tsx";
 import AggregatedErrorDetail from "../../Dialogs/AggregatedErrorDetail.tsx";
@@ -15,19 +16,7 @@ import ReportAbuseDialog from "./ReportAbuse/ReportAbuseDialog.tsx";
 import AnnouncementDialog from "./AnnouncementDialog.tsx";
 import StaleVersionConfirm from "./StaleVersionConfirm.tsx";
 import SaveAs from "./SaveAs.tsx";
-import Photopea from "../../Viewers/Photopea/Photopea.tsx";
 import OpenWith from "./OpenWith.tsx";
-import Wopi from "../../Viewers/Wopi.tsx";
-import ArchivePreview from "../../Viewers/ArchivePreview/ArchivePreview.tsx";
-import CodeViewer from "../../Viewers/CodeViewer/CodeViewer.tsx";
-import DrawIOViewer from "../../Viewers/DrawIO/DrawIOViewer.tsx";
-import MarkdownViewer from "../../Viewers/MarkdownEditor/MarkdownViewer.tsx";
-import VideoViewer from "../../Viewers/Video/VideoViewer.tsx";
-import PdfViewer from "../../Viewers/PdfViewer.tsx";
-import CustomViewer from "../../Viewers/CustomViewer.tsx";
-import EpubViewer from "../../Viewers/EpubViewer/EpubViewer.tsx";
-import ModelViewer from "../../Viewers/ModelViewer/ModelViewer.tsx";
-import ExcalidrawViewer from "../../Viewers/Excalidraw/ExcalidrawViewer.tsx";
 import CreateNew from "./CreateNew.tsx";
 import { useAppSelector } from "../../../redux/hooks.ts";
 import CreateArchive from "./CreateArchive.tsx";
@@ -38,6 +27,19 @@ import ColumnSetting from "../Explorer/ListView/ColumnSetting.tsx";
 import DirectLinks from "./DirectLinks/DirectLinks.tsx";
 import DirectLinksControl from "./DirectLinksControl.tsx";
 
+const Photopea = lazy(() => import("../../Viewers/Photopea/Photopea.tsx"));
+const Wopi = lazy(() => import("../../Viewers/Wopi.tsx"));
+const ArchivePreview = lazy(() => import("../../Viewers/ArchivePreview/ArchivePreview.tsx"));
+const CodeViewer = lazy(() => import("../../Viewers/CodeViewer/CodeViewer.tsx"));
+const DrawIOViewer = lazy(() => import("../../Viewers/DrawIO/DrawIOViewer.tsx"));
+const MarkdownViewer = lazy(() => import("../../Viewers/MarkdownEditor/MarkdownViewer.tsx"));
+const VideoViewer = lazy(() => import("../../Viewers/Video/VideoViewer.tsx"));
+const PdfViewer = lazy(() => import("../../Viewers/PdfViewer.tsx"));
+const CustomViewer = lazy(() => import("../../Viewers/CustomViewer.tsx"));
+const EpubViewer = lazy(() => import("../../Viewers/EpubViewer/EpubViewer.tsx"));
+const ModelViewer = lazy(() => import("../../Viewers/ModelViewer/ModelViewer.tsx"));
+const ExcalidrawViewer = lazy(() => import("../../Viewers/Excalidraw/ExcalidrawViewer.tsx"));
+
 const Dialogs = () => {
   const showCreateArchive = useAppSelector((state) => state.globalState.createArchiveDialogOpen);
   const showExtractArchive = useAppSelector((state) => state.globalState.extractArchiveDialogOpen);
@@ -45,11 +47,20 @@ const Dialogs = () => {
   const showAdvancedSearch = useAppSelector((state) => state.globalState.advanceSearchOpen);
   const showListViewColumnSetting = useAppSelector((state) => state.globalState.listViewColumnSettingDialogOpen);
   const directLink = useAppSelector((state) => state.globalState.directLinkDialogOpen);
-  const excalidrawViewer = useAppSelector((state) => state.globalState.excalidrawViewer);
   const directLinkManagement = useAppSelector((state) => state.globalState.directLinkManagementDialogOpen);
-  const archivePreview = useAppSelector((state) => state.globalState.archiveViewer);
-  const modelViewer = useAppSelector((state) => state.globalState.modelViewer);
   const desktopMountSetup = useAppSelector((state) => state.globalState.desktopMountSetupDialogOpen);
+  const photopeaViewer = useAppSelector((state) => state.globalState.photopeaViewer);
+  const wopiViewer = useAppSelector((state) => state.globalState.wopiViewer);
+  const archivePreview = useAppSelector((state) => state.globalState.archiveViewer);
+  const codeViewer = useAppSelector((state) => state.globalState.codeViewer);
+  const drawIOViewer = useAppSelector((state) => state.globalState.drawIOViewer);
+  const markdownViewer = useAppSelector((state) => state.globalState.markdownViewer);
+  const videoViewer = useAppSelector((state) => state.globalState.videoViewer);
+  const pdfViewer = useAppSelector((state) => state.globalState.pdfViewer);
+  const customViewer = useAppSelector((state) => state.globalState.customViewer);
+  const epubViewer = useAppSelector((state) => state.globalState.epubViewer);
+  const modelViewer = useAppSelector((state) => state.globalState.modelViewer);
+  const excalidrawViewer = useAppSelector((state) => state.globalState.excalidrawViewer);
 
   return (
     <>
@@ -68,27 +79,29 @@ const Dialogs = () => {
       <ReportAbuseDialog />
       <StaleVersionConfirm />
       <SaveAs />
-      <Photopea />
       <OpenWith />
-      <Wopi />
-      <CodeViewer />
-      <DrawIOViewer />
-      <MarkdownViewer />
-      <VideoViewer />
-      <PdfViewer />
-      <CustomViewer />
-      <EpubViewer />
+      <Suspense fallback={null}>
+        {photopeaViewer != undefined && <Photopea />}
+        {wopiViewer != undefined && <Wopi />}
+        {codeViewer != undefined && <CodeViewer />}
+        {drawIOViewer != undefined && <DrawIOViewer />}
+        {markdownViewer != undefined && <MarkdownViewer />}
+        {videoViewer != undefined && <VideoViewer />}
+        {pdfViewer != undefined && <PdfViewer />}
+        {customViewer != undefined && <CustomViewer />}
+        {epubViewer != undefined && <EpubViewer />}
+        {excalidrawViewer != undefined && <ExcalidrawViewer />}
+        {archivePreview != undefined && <ArchivePreview />}
+        {modelViewer != undefined && <ModelViewer />}
+      </Suspense>
       {showCreateArchive != undefined && <CreateArchive />}
       {showExtractArchive != undefined && <ExtractArchive />}
       {showRemoteDownload != undefined && <CreateRemoteDownload />}
       {showAdvancedSearch != undefined && <AdvanceSearch />}
       {showListViewColumnSetting != undefined && <ColumnSetting />}
       {directLink != undefined && <DirectLinks />}
-      {excalidrawViewer != undefined && <ExcalidrawViewer />}
       {directLinkManagement != undefined && <DirectLinksControl />}
       <StoragePolicy />
-      {archivePreview != undefined && <ArchivePreview />}
-      {modelViewer != undefined && <ModelViewer />}
       {desktopMountSetup != undefined && <DesktopMountSetup />}
       <AnnouncementDialog />
     </>

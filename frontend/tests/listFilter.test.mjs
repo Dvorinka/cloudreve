@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   filterFilesByName,
   isEditableTarget,
+  isFileManagerShortcutActive,
   isInputInActiveOverlayScope,
   isTypeToFilterKey,
   stripDiacritics,
@@ -146,4 +147,32 @@ test("isInputInActiveOverlayScope respects modal/viewer overlays and selector Fi
   // When a context menu or PhotoView portal sits on top of the modal, neither input captures.
   assert.equal(isInputInActiveOverlayScope(selectorInput, false, [modalOverlay, menuOverlay]), false);
   assert.equal(isInputInActiveOverlayScope(mainInput, true, [menuOverlay]), false);
+});
+
+test("isFileManagerShortcutActive guards editable targets and open overlays", () => {
+  const nonEditable = {
+    isContentEditable: false,
+    closest: () => null,
+  };
+  const inputTarget = {
+    isContentEditable: false,
+    closest: (sel) => (sel.includes("input") ? {} : null),
+  };
+  const monacoTarget = {
+    isContentEditable: false,
+    closest: (sel) => (sel.includes(".monaco-editor") ? {} : null),
+  };
+  const cmTarget = {
+    isContentEditable: false,
+    closest: (sel) => (sel.includes(".cm-editor") ? {} : null),
+  };
+  const overlay = { contains: () => false };
+
+  assert.equal(isFileManagerShortcutActive(nonEditable, []), true);
+  assert.equal(isFileManagerShortcutActive(null, []), true);
+  assert.equal(isFileManagerShortcutActive(inputTarget, []), false);
+  assert.equal(isFileManagerShortcutActive({ isContentEditable: true }, []), false);
+  assert.equal(isFileManagerShortcutActive(monacoTarget, []), false);
+  assert.equal(isFileManagerShortcutActive(cmTarget, []), false);
+  assert.equal(isFileManagerShortcutActive(nonEditable, [overlay]), false);
 });

@@ -7,6 +7,8 @@ export interface TypeToFilterKeyEvent {
   defaultPrevented?: boolean;
 }
 
+export const ACTIVE_OVERLAY_SELECTOR = ".MuiModal-root:not(.MuiModal-hidden), .PhotoView-Portal, .yarl__root";
+
 const EDITABLE_SELECTOR =
   "input, textarea, select, [contenteditable='true'], [contenteditable=''], [role='textbox'], [role='searchbox'], [role='combobox'], .monaco-editor, .cm-editor";
 
@@ -90,4 +92,16 @@ export const isInputInActiveOverlayScope = (
   }
   const topmost = overlays[overlays.length - 1];
   return topmost.contains(inputEl);
+};
+
+/// Returns true when global FileManager shortcuts (Ctrl/Cmd+A, Delete, Esc)
+/// should target the main explorer rather than an editable control or overlay.
+export const isFileManagerShortcutActive = (
+  target: EventTarget | null,
+  overlays: ArrayLike<Pick<Element, "contains">>,
+): boolean => {
+  if (isEditableTarget(target)) {
+    return false;
+  }
+  return overlays.length === 0;
 };

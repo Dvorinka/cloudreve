@@ -6,6 +6,7 @@ import { setListFilter } from "../../../redux/fileManagerSlice.ts";
 import { setSearchPopup, setSearchPopupKeyword } from "../../../redux/globalStateSlice.ts";
 import { useAppDispatch, useAppSelector } from "../../../redux/hooks.ts";
 import {
+  ACTIVE_OVERLAY_SELECTOR,
   isEditableTarget,
   isInputInActiveOverlayScope,
   isTypeToFilterKey,
@@ -14,8 +15,6 @@ import { OutlineIconTextField } from "../../Common/Form/OutlineIconTextField.tsx
 import Dismiss from "../../Icons/Dismiss.tsx";
 import { FileManagerIndex } from "../FileManager.tsx";
 import { FmIndexContext } from "../FmIndexContext.tsx";
-
-const OVERLAY_SELECTOR = ".MuiModal-root:not(.MuiModal-hidden), .PhotoView-Portal";
 
 /// Inline quick filter for the file list: narrows the current folder page as
 /// you start typing anywhere in the explorer (both personal and shared views).
@@ -49,7 +48,7 @@ const ListFilter = () => {
         return;
       }
 
-      const overlays = document.querySelectorAll(OVERLAY_SELECTOR);
+      const overlays = document.querySelectorAll(ACTIVE_OVERLAY_SELECTOR);
       if (!isInputInActiveOverlayScope(inputRef.current, fmIndex === FileManagerIndex.main, overlays)) {
         return;
       }

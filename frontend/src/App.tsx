@@ -11,7 +11,7 @@ import FileIconSnackbar from "./component/Common/Snackbar/FileIconSnackbar.tsx";
 import LoadingSnackbar from "./component/Common/Snackbar/LoadingSnackbar.tsx";
 import { ServiceWorkerUpdateAction } from "./component/Common/Snackbar/snackbar.tsx";
 import GlobalDialogs from "./component/Dialogs/GlobalDialogs.tsx";
-import { GrowDialogTransition } from "./component/FileManager/Search/SearchPopup.tsx";
+import { GrowDialogTransition } from "./component/Common/GrowDialogTransition.tsx";
 import Warning from "./component/Icons/Warning.tsx";
 import { useAppSelector } from "./redux/hooks.ts";
 import { changeThemeColor } from "./util";

@@ -4,7 +4,6 @@ import {
   debounce,
   Dialog,
   Divider,
-  Grow,
   IconButton,
   styled,
   Tooltip,
@@ -12,9 +11,8 @@ import {
   useMediaQuery,
   useTheme,
 } from "@mui/material";
-import { TransitionProps } from "@mui/material/transitions";
 import Fuse from "fuse.js";
-import { forwardRef, useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { sendFullTextSearch } from "../../../api/api.ts";
 import { FileResponse, FullTextSearchResult as FullTextSearchResultType } from "../../../api/explorer.ts";
@@ -26,6 +24,7 @@ import SessionManager from "../../../session";
 import CrUri, { Filesystem } from "../../../util/uri.ts";
 import AutoHeight from "../../Common/AutoHeight.tsx";
 import { OutlineIconTextField } from "../../Common/Form/OutlineIconTextField.tsx";
+import { GrowDialogTransition } from "../../Common/GrowDialogTransition.tsx";
 import Options from "../../Icons/Options.tsx";
 import { FileManagerIndex } from "../FileManager.tsx";
 import FullSearchOption from "./FullSearchOptions.tsx";
@@ -50,14 +49,7 @@ const StyledOutlinedIconTextFiled = styled(OutlineIconTextField)(() => ({
   },
 }));
 
-export const GrowDialogTransition = forwardRef(function Transition(
-  props: TransitionProps & {
-    children: React.ReactElement;
-  },
-  ref: React.Ref<unknown>,
-) {
-  return <Grow ref={ref} {...props} />;
-});
+export { GrowDialogTransition };
 
 const SearchPopup = () => {
   const { t } = useTranslation();

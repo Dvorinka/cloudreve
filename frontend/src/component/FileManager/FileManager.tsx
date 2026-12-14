@@ -1,6 +1,5 @@
 import { Box, Stack, useMediaQuery, useTheme } from "@mui/material";
-import { useEffect } from "react";
-import { useHotkeys } from "react-hotkeys-hook";
+import { useEffect, useRef } from "react";
 import { getAllowedPolicies } from "../../api/api.ts";
 import useNavigation from "../../hooks/useNavigation.tsx";
 import { clearSelected } from "../../redux/fileManagerSlice.ts";
@@ -8,6 +7,7 @@ import { resetDialogs, setPolicyOptionCache } from "../../redux/globalStateSlice
 import { useAppDispatch, useAppSelector } from "../../redux/hooks.ts";
 import { resetFm, selectAll, shortCutDelete } from "../../redux/thunks/filemanager.ts";
 import SessionManager from "../../session/index.ts";
+import { ACTIVE_OVERLAY_SELECTOR, isFileManagerShortcutActive } from "../../util/listFilter.ts";
 import ImageViewer from "../Viewers/ImageViewer/ImageViewer.tsx";
 import Explorer from "./Explorer/Explorer.tsx";
 import { FmIndexContext } from "./FmIndexContext.tsx";
@@ -37,6 +37,9 @@ export const FileManager = ({ index = 0, initialPath, skipRender }: FileManagerP
   useNavigation(index, initialPath);
 
   const policyCache = useAppSelector((state) => state.globalState.policyOptionCache);
+  const hasSelection = useAppSelector((state) => Object.keys(state.fileManager[index]?.selected ?? {}).length > 0);
+  const hasSelectionRef = useRef(hasSelection);
+  hasSelectionRef.current = hasSelection;
 
   useEffect(() => {
     if (index == FileManagerIndex.main) {
@@ -54,29 +57,44 @@ export const FileManager = ({ index = 0, initialPath, skipRender }: FileManagerP
     }
   }, []);
 
-  const selectAllRef = useHotkeys<HTMLElement>(
-    ["Control+a", "Meta+a"],
-    () => {
-      dispatch(selectAll(index));
-    },
-    { enabled: index == FileManagerIndex.main, preventDefault: true },
-  );
+  // Listen at window scope so Ctrl/Cmd+A, Delete, and Esc work anywhere in
+  // the main explorer without requiring manual click-to-focus on the container (#2184).
+  useEffect(() => {
+    if (index !== FileManagerIndex.main) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) {
+        return;
+      }
+      const overlays = document.querySelectorAll(ACTIVE_OVERLAY_SELECTOR);
+      if (!isFileManagerShortcutActive(e.target, overlays)) {
+        return;
+      }
 
-  const delRef = useHotkeys<HTMLElement>(
-    ["meta+backspace", "delete"],
-    () => {
-      dispatch(shortCutDelete(index));
-    },
-    { enabled: index == FileManagerIndex.main, preventDefault: true },
-  );
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        dispatch(selectAll(index));
+        return;
+      }
 
-  const escRef = useHotkeys<HTMLElement>(
-    "esc",
-    () => {
-      dispatch(clearSelected({ index, value: {} }));
-    },
-    { enabled: index == FileManagerIndex.main, preventDefault: true },
-  );
+      if (
+        (e.key === "Delete" && !e.ctrlKey && !e.metaKey && !e.altKey) ||
+        (e.key === "Backspace" && e.metaKey && !e.ctrlKey && !e.altKey)
+      ) {
+        e.preventDefault();
+        dispatch(shortCutDelete(index));
+        return;
+      }
+
+      if (e.key === "Escape" && !e.ctrlKey && !e.metaKey && !e.altKey && hasSelectionRef.current) {
+        dispatch(clearSelected({ index, value: {} }));
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [dispatch, index]);
 
   if (skipRender) {
     return null;
@@ -87,11 +105,6 @@ export const FileManager = ({ index = 0, initialPath, skipRender }: FileManagerP
       <Stack
         onClick={(e) => {
           e.currentTarget.focus();
-        }}
-        ref={(ref) => {
-          selectAllRef(ref);
-          delRef(ref);
-          escRef(ref);
         }}
         direction={"column"}
         sx={{
