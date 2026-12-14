@@ -2,6 +2,8 @@ package s3
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go/aws/awserr"
@@ -26,6 +29,7 @@ import (
 	"github.com/cloudreve/Cloudreve/v4/pkg/filemanager/fs"
 	"github.com/cloudreve/Cloudreve/v4/pkg/filemanager/fs/mime"
 	"github.com/cloudreve/Cloudreve/v4/pkg/logging"
+	"github.com/cloudreve/Cloudreve/v4/pkg/request"
 	"github.com/cloudreve/Cloudreve/v4/pkg/serializer"
 	"github.com/cloudreve/Cloudreve/v4/pkg/setting"
 	"github.com/samber/lo"
@@ -64,7 +68,77 @@ type MetaData struct {
 
 var (
 	features = &boolset.BooleanSet{}
+
+	s3ClientCacheMu sync.RWMutex
+	s3ClientCache   = make(map[[32]byte]cachedS3Client)
 )
+
+const maxS3ClientCacheEntries = 128
+
+type cachedS3Client struct {
+	sess *session.Session
+	svc  *s3.S3
+}
+
+func s3ClientCacheKey(endpoint, region, accessKey, secretKey string, forcePathStyle bool) [32]byte {
+	h := sha256.New()
+	writeField := func(v string) {
+		var lenBuf [4]byte
+		binary.BigEndian.PutUint32(lenBuf[:], uint32(len(v)))
+		_, _ = h.Write(lenBuf[:])
+		_, _ = h.Write([]byte(v))
+	}
+	writeField(endpoint)
+	writeField(region)
+	writeField(accessKey)
+	writeField(secretKey)
+	if forcePathStyle {
+		_, _ = h.Write([]byte{1})
+	} else {
+		_, _ = h.Write([]byte{0})
+	}
+	var sum [32]byte
+	copy(sum[:], h.Sum(nil))
+	return sum
+}
+
+func getOrCreateS3Client(endpoint, region, accessKey, secretKey string, forcePathStyle bool) (cachedS3Client, error) {
+	key := s3ClientCacheKey(endpoint, region, accessKey, secretKey, forcePathStyle)
+
+	s3ClientCacheMu.RLock()
+	if cached, ok := s3ClientCache[key]; ok {
+		s3ClientCacheMu.RUnlock()
+		return cached, nil
+	}
+	s3ClientCacheMu.RUnlock()
+
+	s3ClientCacheMu.Lock()
+	defer s3ClientCacheMu.Unlock()
+	if cached, ok := s3ClientCache[key]; ok {
+		return cached, nil
+	}
+
+	sess, err := session.NewSession(&aws.Config{
+		Credentials:      credentials.NewStaticCredentials(accessKey, secretKey, ""),
+		Endpoint:         aws.String(endpoint),
+		Region:           aws.String(region),
+		S3ForcePathStyle: aws.Bool(forcePathStyle),
+		HTTPClient:       &http.Client{Transport: request.DefaultTransport()},
+	})
+	if err != nil {
+		return cachedS3Client{}, err
+	}
+
+	cached := cachedS3Client{
+		sess: sess,
+		svc:  s3.New(sess),
+	}
+	if len(s3ClientCache) >= maxS3ClientCacheEntries {
+		clear(s3ClientCache)
+	}
+	s3ClientCache[key] = cached
+	return cached, nil
+}
 
 func init() {
 	boolset.Sets(map[driver.HandlerCapability]bool{
@@ -100,18 +174,12 @@ func New(ctx context.Context, policy *ent.StoragePolicy, settings setting.Provid
 		forcePathStyle = policy.Settings.S3ForcePathStyle
 	}
 
-	sess, err := session.NewSession(&aws.Config{
-		Credentials:      credentials.NewStaticCredentials(policy.AccessKey, policy.SecretKey, ""),
-		Endpoint:         &policy.Server,
-		Region:           &region,
-		S3ForcePathStyle: &forcePathStyle,
-	})
-
+	cached, err := getOrCreateS3Client(policy.Server, region, policy.AccessKey, policy.SecretKey, forcePathStyle)
 	if err != nil {
 		return nil, err
 	}
-	driver.sess = sess
-	driver.svc = s3.New(sess)
+	driver.sess = cached.sess
+	driver.svc = cached.svc
 
 	return driver, nil
 }

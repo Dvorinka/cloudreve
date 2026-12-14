@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"testing"
+	"time"
 
 	"github.com/cloudreve/Cloudreve/v4/pkg/conf"
 	"github.com/stretchr/testify/require"
@@ -35,6 +36,32 @@ func TestPoolLimits(t *testing.T) {
 			require.Equal(t, tt.open, open)
 			require.Equal(t, tt.idle, idle)
 			require.Equal(t, tt.warn, warn != "")
+		})
+	}
+}
+
+func TestPoolLifetimes(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		dbType      conf.DBType
+		maxLifetime time.Duration
+		maxIdleTime time.Duration
+	}{
+		{name: "sqlite", dbType: conf.SQLiteDB, maxLifetime: 0, maxIdleTime: 5 * time.Minute},
+		{name: "sqlite3", dbType: conf.SQLite3DB, maxLifetime: 0, maxIdleTime: 5 * time.Minute},
+		{name: "unset", dbType: "UNSET", maxLifetime: 0, maxIdleTime: 5 * time.Minute},
+		{name: "postgres", dbType: conf.PostgresDB, maxLifetime: 5 * time.Minute, maxIdleTime: 2 * time.Minute},
+		{name: "mysql", dbType: conf.MySqlDB, maxLifetime: 5 * time.Minute, maxIdleTime: 2 * time.Minute},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			maxLifetime, maxIdleTime := poolLifetimes(tt.dbType)
+			require.Equal(t, tt.maxLifetime, maxLifetime)
+			require.Equal(t, tt.maxIdleTime, maxIdleTime)
 		})
 	}
 }

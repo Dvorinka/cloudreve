@@ -49,6 +49,30 @@ func readBodyLimited(body io.ReadCloser) ([]byte, error) {
 	return buf, nil
 }
 
+var defaultTransport = newDefaultTransport()
+
+func newDefaultTransport() *http.Transport {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		t := base.Clone()
+		t.MaxIdleConns = 256
+		t.MaxIdleConnsPerHost = 64
+		t.IdleConnTimeout = 90 * time.Second
+		return t
+	}
+	return &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		MaxIdleConns:        256,
+		MaxIdleConnsPerHost: 64,
+		IdleConnTimeout:     90 * time.Second,
+		ForceAttemptHTTP2:   true,
+	}
+}
+
+// DefaultTransport returns the shared pooled HTTP transport used by outbound clients.
+func DefaultTransport() *http.Transport {
+	return defaultTransport
+}
+
 // Response 请求的响应或错误信息
 type Response struct {
 	Err      error
@@ -111,6 +135,8 @@ func (c *HTTPClient) Request(method, target string, body io.Reader, opts ...Opti
 
 	if options.transport != nil {
 		client.Transport = options.transport
+	} else {
+		client.Transport = defaultTransport
 	}
 
 	// size为0时将body设为nil

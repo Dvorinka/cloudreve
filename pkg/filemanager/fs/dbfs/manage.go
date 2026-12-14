@@ -1118,8 +1118,10 @@ func (f *DBFS) copyFiles(ctx context.Context, targets map[Navigator][]*File, des
 	indexToCopy := make([]fs.IndexDiffCopyDetails, 0)
 	for n, files := range targets {
 		initialDstMap := make(map[int][]*ent.File)
+		copiedUriMap := make(map[int]*fs.URI)
 		for _, file := range files {
 			initialDstMap[file.Model.FileChildren] = dstAncestors
+			copiedUriMap[file.Model.FileChildren] = destination.Uri(false)
 		}
 
 		if err := n.Walk(ctx, files, limit, math.MaxInt, func(targets []*File, level int) error {
@@ -1168,6 +1170,13 @@ func (f *DBFS) copyFiles(ctx context.Context, targets map[Navigator][]*File, des
 			storageDiff.Merge(diff)
 
 			for _, file := range targets {
+				parentUri := copiedUriMap[file.Model.FileChildren]
+				if parentUri == nil {
+					parentUri = destination.Uri(false)
+				}
+				copiedUri := parentUri.Join(file.Name())
+				copiedUriMap[file.ID()] = copiedUri
+
 				if _, ok := file.Metadata()[FullTextIndexKey]; ok {
 					// initialDstMap holds src->dst entries for every file
 					// copied so far, across all levels and pages.
@@ -1179,7 +1188,7 @@ func (f *DBFS) copyFiles(ctx context.Context, targets map[Navigator][]*File, des
 					indexToCopy = append(indexToCopy, fs.IndexDiffCopyDetails{
 						OriginalFileID: file.ID(),
 						FileID:         copiedFile.ID,
-						Uri:            *destination.Uri(false).Join(file.Name()),
+						Uri:            *copiedUri,
 						EntityID:       copiedFile.PrimaryEntity,
 						OwnerID:        destination.OwnerID(),
 					})

@@ -203,6 +203,26 @@ func initCORS(l logging.Logger, config conf.ConfigProvider, router *gin.Engine) 
 	}
 }
 
+// gzipExcludedPaths returns binary, streaming, upload, range-request, and SSE
+// prefixes where response compression must remain off. Other /api/ routes
+// (JSON directory listings, site config, share metadata, admin, user) compress
+// safely when the client advertises Accept-Encoding: gzip.
+func gzipExcludedPaths() []string {
+	return []string{
+		"/dav",
+		"/f/",
+		"/api/v4/file/content",
+		"/api/v4/file/thumb",
+		"/api/v4/file/archive",
+		"/api/v4/file/upload",
+		"/api/v4/file/wopi",
+		"/api/v4/user/avatar",
+		"/api/v4/slave",
+		"/api/v4/callback",
+		"/api/v4/mcp",
+	}
+}
+
 // initMasterRouter 初始化主机模式路由
 func initMasterRouter(dep dependency.Dep) *gin.Engine {
 	r := newGinEngine(dep)
@@ -210,9 +230,9 @@ func initMasterRouter(dep dependency.Dep) *gin.Engine {
 	initCORS(dep.Logger(), dep.ConfigProvider(), r) // Done
 
 	/*
-		静态资源
+		静态资源与可压缩 JSON API 响应
 	*/
-	r.Use(gzip.Gzip(gzip.DefaultCompression, gzip.WithExcludedPaths([]string{"/api/"})))
+	r.Use(gzip.Gzip(gzip.DefaultCompression, gzip.WithExcludedPaths(gzipExcludedPaths())))
 	r.Use(middleware.SharePreview(dep))
 	r.GET(".well-known/openid-configuration", controllers.OpenIDConfiguration)
 	r.Use(middleware.FrontendFileHandler(dep))

@@ -331,6 +331,15 @@ func TestGetResponseSizeCap(t *testing.T) {
 	asserts.Len(content, MaxResponseBodySize)
 }
 
+func TestDefaultTransport(t *testing.T) {
+	tr1 := DefaultTransport()
+	tr2 := DefaultTransport()
+	require.NotNil(t, tr1)
+	require.Same(t, tr1, tr2)
+	require.GreaterOrEqual(t, tr1.MaxIdleConns, 256)
+	require.GreaterOrEqual(t, tr1.MaxIdleConnsPerHost, 64)
+}
+
 type zeroReader struct{}
 
 func (zeroReader) Read(p []byte) (int, error) {
