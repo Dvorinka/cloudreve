@@ -124,7 +124,7 @@ func NewRawEntClient(l logging.Logger, config conf.ConfigProvider) (*ent.Client,
 	if warn != "" {
 		l.Warning("%s", warn)
 	}
-	configureDBPool(client.DB(), open, idle)
+	configureDBPool(client.DB(), confDBType, open, idle)
 
 	driverOpt := ent.Driver(client)
 
@@ -187,10 +187,19 @@ func poolLimits(dbType conf.DBType, configured int) (open, idle int, warn string
 	return open, idle, warn
 }
 
-func configureDBPool(db *rawsql.DB, open, idle int) {
+func poolLifetimes(dbType conf.DBType) (maxLifetime, maxIdleTime time.Duration) {
+	if dbType == conf.SQLiteDB || dbType == conf.SQLite3DB || dbType == "" || dbType == "UNSET" {
+		return 0, 5 * time.Minute
+	}
+	return 5 * time.Minute, 2 * time.Minute
+}
+
+func configureDBPool(db *rawsql.DB, dbType conf.DBType, open, idle int) {
+	maxLifetime, maxIdleTime := poolLifetimes(dbType)
 	db.SetMaxIdleConns(idle)
 	db.SetMaxOpenConns(open)
-	db.SetConnMaxLifetime(time.Second * 30)
+	db.SetConnMaxLifetime(maxLifetime)
+	db.SetConnMaxIdleTime(maxIdleTime)
 }
 
 // ensureMySQLParseTime appends parseTime=True to a user-provided MySQL DSN

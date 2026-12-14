@@ -149,3 +149,45 @@ func TestTokenPresignsContentTypeHeader(t *testing.T) {
 	require.Contains(t, completeSignedHeaders, "host", "CompleteMultipartUpload URL must sign host")
 	require.Empty(t, completeParsed.Query().Get("Content-Type"))
 }
+
+func TestS3ClientCache(t *testing.T) {
+	basePolicy := func() *ent.StoragePolicy {
+		return &ent.StoragePolicy{
+			Type:       types.PolicyTypeS3,
+			Server:     "https://s3-cache-test.example.com",
+			BucketName: "bucket-a",
+			AccessKey:  "ak-cache-1",
+			SecretKey:  "sk-cache-1",
+			Settings: &types.PolicySetting{
+				Region:           "us-east-1",
+				S3ForcePathStyle: true,
+			},
+		}
+	}
+
+	logger := logging.NewConsoleLogger(logging.LevelError)
+	d1, err := New(context.Background(), basePolicy(), nil, nil, logger, stubMime{})
+	require.NoError(t, err)
+	d2, err := New(context.Background(), basePolicy(), nil, nil, logger, stubMime{})
+	require.NoError(t, err)
+	require.Same(t, d1.svc, d2.svc)
+	require.Same(t, d1.sess, d2.sess)
+
+	diffCred := basePolicy()
+	diffCred.SecretKey = "sk-cache-2"
+	d3, err := New(context.Background(), diffCred, nil, nil, logger, stubMime{})
+	require.NoError(t, err)
+	require.NotSame(t, d1.svc, d3.svc)
+
+	diffRegion := basePolicy()
+	diffRegion.Settings.Region = "eu-central-1"
+	d4, err := New(context.Background(), diffRegion, nil, nil, logger, stubMime{})
+	require.NoError(t, err)
+	require.NotSame(t, d1.svc, d4.svc)
+
+	diffStyle := basePolicy()
+	diffStyle.Settings.S3ForcePathStyle = false
+	d5, err := New(context.Background(), diffStyle, nil, nil, logger, stubMime{})
+	require.NoError(t, err)
+	require.NotSame(t, d1.svc, d5.svc)
+}
