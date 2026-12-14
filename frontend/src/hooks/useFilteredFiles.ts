@@ -1,20 +1,9 @@
 import { useMemo } from "react";
 import { FileResponse } from "../api/explorer.ts";
 import { useAppSelector } from "../redux/hooks.ts";
+import { filterFilesByName } from "../util/listFilter.ts";
 
-/// Narrows `files` to names containing `filter` (case-insensitive).
-/// Returns the raw list when no filter is set — shared by
-/// `useFilteredFiles` and non-React consumers like selection thunks.
-export const filterFilesByName = (
-  files: FileResponse[] | undefined,
-  filter: string | undefined,
-): FileResponse[] | undefined => {
-  if (!filter || !files) {
-    return files;
-  }
-  const query = filter.toLowerCase();
-  return files.filter((f) => f.name.toLowerCase().includes(query));
-};
+export { filterFilesByName };
 
 /// Current page's file list narrowed by the inline list filter
 /// (`state.fileManager[i].filter`). Returns the raw list when no filter is set.

@@ -52,6 +52,7 @@ const GridView = React.forwardRef(({ ...rest }: GridViewProps, ref) => {
   const { t } = useTranslation("application");
   const fmIndex = useContext(FmIndexContext);
   const files = useFilteredFiles(fmIndex);
+  const filter = useAppSelector((state) => state.fileManager[fmIndex].filter);
   const mixedType = useAppSelector((state) => state.fileManager[fmIndex].list?.mixed_type);
   const pagination = useAppSelector((state) => state.fileManager[fmIndex].list?.pagination);
   const showThumb = useAppSelector((state) => state.fileManager[fmIndex].showThumb);
@@ -93,7 +94,7 @@ const GridView = React.forwardRef(({ ...rest }: GridViewProps, ref) => {
       });
 
       // Add loading placeholder if there is next page
-      if (pagination && pagination.next_token) {
+      if (pagination && pagination.next_token && !filter && files.length > 0) {
         for (let i = 0; i < loadingPlaceHolderNumb; i++) {
           const id = `loadingPlaceholder-${pagination.next_token}-${i}`;
           const loadingPlaceholder = (
@@ -117,7 +118,7 @@ const GridView = React.forwardRef(({ ...rest }: GridViewProps, ref) => {
       }
     }
     return list;
-  }, [files, mixedType, pagination, showThumb]);
+  }, [files, filter, mixedType, pagination, showThumb]);
   return (
     <Box
       ref={ref}

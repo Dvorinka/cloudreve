@@ -18,6 +18,7 @@ const ListBody = ({ columns }: ListBodyProps) => {
   const fmIndex = useContext(FmIndexContext);
   const dispatch = useAppDispatch();
   const files = useFilteredFiles(fmIndex);
+  const filter = useAppSelector((state) => state.fileManager[fmIndex].filter);
   const mixedType = useAppSelector((state) => state.fileManager[fmIndex].list?.mixed_type);
   const pagination = useAppSelector((state) => state.fileManager[fmIndex].list?.pagination);
   const showThumb = useAppSelector((state) => state.fileManager[fmIndex].showThumb);
@@ -34,7 +35,7 @@ const ListBody = ({ columns }: ListBodyProps) => {
     });
 
     // Add loading placeholder if there is next page
-    if (pagination && pagination.next_token) {
+    if (pagination && pagination.next_token && !filter && files.length > 0) {
       for (let i = 0; i < loadingPlaceHolderNumb; i++) {
         const id = `loadingPlaceholder-${pagination.next_token}-${i}`;
         list.push({
@@ -47,7 +48,7 @@ const ListBody = ({ columns }: ListBodyProps) => {
       }
     }
     return list;
-  }, [files, mixedType, pagination, search_params]);
+  }, [files, filter, mixedType, pagination, search_params]);
 
   // Clicking empty space below/around rows clears the selection (#3223);
   // row clicks are excluded via the data-fm-row marker.

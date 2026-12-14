@@ -1,7 +1,12 @@
-import { Box, useMediaQuery, useTheme } from "@mui/material";
+import { FilterListOutlined } from "@mui/icons-material";
+import { Box, Button, Stack, Typography, useMediaQuery, useTheme } from "@mui/material";
 import React, { RefCallback, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { CSSTransition, SwitchTransition } from "react-transition-group";
 import { useAreaSelection } from "../../../hooks/areaSelection.ts";
+import { useFilteredFiles } from "../../../hooks/useFilteredFiles.ts";
+import { Layouts, setListFilter } from "../../../redux/fileManagerSlice.ts";
+import { setSearchPopup, setSearchPopupKeyword } from "../../../redux/globalStateSlice.ts";
 import { useAppDispatch, useAppSelector } from "../../../redux/hooks.ts";
 import { ConfigLoadState } from "../../../redux/siteConfigSlice.ts";
 import { openEmptyContextMenu } from "../../../redux/thunks/filemanager.ts";
@@ -15,7 +20,6 @@ import PaidShareGate from "../PaidShareGate.tsx";
 import ExplorerError from "./ExplorerError.tsx";
 import GridView, { FmFile } from "./GridView/GridView.tsx";
 
-import { Layouts } from "../../../redux/fileManagerSlice.ts";
 import CrUri, { Filesystem, SearchParam } from "../../../util/uri.ts";
 import { FileManagerIndex } from "../FileManager.tsx";
 import { FmIndexContext } from "../FmIndexContext.tsx";
@@ -49,6 +53,7 @@ export interface FileBlockProps {
 }
 
 const Explorer = () => {
+  const { t } = useTranslation();
   const dispatch = useAppDispatch();
   const theme = useTheme();
   const isTouch = useMediaQuery("(pointer: coarse)");
@@ -60,6 +65,8 @@ const Explorer = () => {
   const singleFileView = useAppSelector((state) => state.fileManager[fmIndex].list?.single_file_view);
   const explorerConfigLoading = useAppSelector((state) => state.siteConfig.explorer.loaded);
   const files = useAppSelector((state) => state.fileManager[fmIndex].list?.files);
+  const filter = useAppSelector((state) => state.fileManager[fmIndex].filter);
+  const filteredFiles = useFilteredFiles(fmIndex);
   const recursion_limit_reached = useAppSelector((state) => state.fileManager[fmIndex].list?.recursion_limit_reached);
   const layout = useAppSelector((state) => state.fileManager[fmIndex].layout);
   const currentFs = useAppSelector((state) => state.fileManager[fmIndex].current_fs);
@@ -113,6 +120,14 @@ const Explorer = () => {
   }, [loading, showError, explorerConfigLoading, singleFileView, fmIndex, files?.length, layout]);
 
   const enableAreaSelection = index == ExplorerPage.GridView;
+  const isFilterEmpty = Boolean(
+    filter &&
+      files &&
+      files.length > 0 &&
+      filteredFiles &&
+      filteredFiles.length === 0 &&
+      (index == ExplorerPage.GridView || index == ExplorerPage.ListView || index == ExplorerPage.GalleryView),
+  );
 
   const [handleMouseDown, handleMouseUp, handleMouseMove] = useAreaSelection(
     selectContainerRef,
@@ -165,15 +180,60 @@ const Explorer = () => {
                 <CircularProgress />
               </Box>
             )}
-            {index == ExplorerPage.GridView && <GridView />}
-            {index == ExplorerPage.SingleFileView && <SingleFileView />}
-            {index == ExplorerPage.Empty && <EmptyFileList />}
-            {index == ExplorerPage.ListView && <ListView />}
-            {index == ExplorerPage.GalleryView && <GalleryView />}
-            {recursion_limit_reached && (index == ExplorerPage.GridView || index == ExplorerPage.GalleryView) && (
-              <Box sx={{ px: 2, pb: 1 }}>
-                <SearchLimitReached />
+            {isFilterEmpty ? (
+              <Box
+                data-testid="list-filter-empty"
+                sx={{
+                  p: 3,
+                  height: "100%",
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  textAlign: "center",
+                  gap: 1.5,
+                }}
+              >
+                <FilterListOutlined sx={{ fontSize: 40, color: "text.disabled" }} />
+                <Typography variant="body1" color="text.secondary">
+                  {t("application:fileManager.filterNoMatch", { keyword: filter })}
+                </Typography>
+                <Stack direction="row" spacing={1}>
+                  <Button
+                    variant="outlined"
+                    size="small"
+                    onClick={() => dispatch(setListFilter({ index: fmIndex, value: undefined }))}
+                  >
+                    {t("application:fileManager.clearFilter")}
+                  </Button>
+                  {fmIndex === FileManagerIndex.main && (
+                    <Button
+                      variant="contained"
+                      size="small"
+                      onClick={() => {
+                        dispatch(setSearchPopupKeyword(filter));
+                        dispatch(setSearchPopup(true));
+                      }}
+                    >
+                      {t("application:fileManager.searchAllFiles")}
+                    </Button>
+                  )}
+                </Stack>
               </Box>
+            ) : (
+              <>
+                {index == ExplorerPage.GridView && <GridView />}
+                {index == ExplorerPage.SingleFileView && <SingleFileView />}
+                {index == ExplorerPage.Empty && <EmptyFileList />}
+                {index == ExplorerPage.ListView && <ListView />}
+                {index == ExplorerPage.GalleryView && <GalleryView />}
+                {recursion_limit_reached &&
+                  (index == ExplorerPage.GridView || index == ExplorerPage.GalleryView) && (
+                    <Box sx={{ px: 2, pb: 1 }}>
+                      <SearchLimitReached />
+                    </Box>
+                  )}
+              </>
             )}
           </Box>
         </CSSTransition>
