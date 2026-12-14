@@ -516,8 +516,10 @@
     "policyInherit": "Inherit (use parent or group default)",
     "policyGroupDefault": "Group default",
     "filterList": "Filter files",
-    "filterListHint": "Type to filter this page — / to focus, Enter to search all files",
-    "clearFilter": "Clear filter"
+    "filterListHint": "Start typing anywhere to filter - Esc to clear, Enter to search all files",
+    "clearFilter": "Clear filter",
+    "filterNoMatch": "No items matching \"{{keyword}}\" on this page",
+    "searchAllFiles": "Search all files"
   },
   "modals": {
     "paidShare": "Paid share",

@@ -26,6 +26,7 @@ const GalleryView = React.forwardRef(
     const [col, setCol] = useState(0);
 
     const files = useFilteredFiles(fmIndex);
+    const filter = useAppSelector((state) => state.fileManager[fmIndex].filter);
     const pagination = useAppSelector((state) => state.fileManager[fmIndex].list?.pagination);
     const search_params = useAppSelector((state) => state.fileManager[fmIndex]?.search_params);
     const galleryWidth = useAppSelector((state) => state.fileManager[fmIndex].galleryWidth);
@@ -48,7 +49,7 @@ const GalleryView = React.forwardRef(
       });
 
       // Add loading placeholder if there is next page
-      if (pagination && pagination.next_token) {
+      if (pagination && pagination.next_token && !filter && files.length > 0) {
         for (let i = 0; i < loadingPlaceHolderNumb; i++) {
           const id = `loadingPlaceholder-${pagination.next_token}-${i}`;
           list.push({
@@ -61,7 +62,7 @@ const GalleryView = React.forwardRef(
         }
       }
       return list;
-    }, [files, pagination, search_params]);
+    }, [files, filter, pagination, search_params]);
 
     const resizeGallery = useCallback(
       (containerWidth: number, boxSize: number) => {

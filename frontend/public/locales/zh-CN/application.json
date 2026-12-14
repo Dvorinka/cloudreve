@@ -514,8 +514,10 @@
     "policyInherit": "继承（使用父目录或用户组默认）",
     "policyGroupDefault": "用户组默认",
     "filterList": "筛选文件",
-    "filterListHint": "输入以筛选当前页 — 按 / 聚焦，回车搜索全部文件",
-    "clearFilter": "清除筛选"
+    "filterListHint": "直接输入即可筛选当前页 - Esc 清除，回车搜索全部文件",
+    "clearFilter": "清除筛选",
+    "filterNoMatch": "当前页没有匹配「{{keyword}}」的项目",
+    "searchAllFiles": "搜索全部文件"
   },
   "modals": {
     "paidShare": "付费分享",

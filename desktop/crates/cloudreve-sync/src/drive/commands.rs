@@ -21,6 +21,7 @@ use bytes::Bytes;
 use cloudreve_api::{
     ApiError,
     api::{AclApi, ActivityApi, ExplorerApi, ShareApi, explorer::ExplorerApiExt},
+    error::ErrorCode,
     models::{
         explorer::{
             DeleteFileService, FileResponse, FileURLService, GetFileInfoService,
@@ -603,13 +604,37 @@ impl Mount {
     }
 
     pub async fn rename_completed(&self, source: PathBuf, destination: PathBuf) -> Result<()> {
-        // If source or destination is ignored, do nothing
-        let matcher = self.ignore_matcher.read().await;
-        if matcher.is_match(&source) || matcher.is_match(&destination) {
-            tracing::debug!(target: "drive::commands", source = %source.display(), destination = %destination.display(), "Ignoring rename operation");
+        let (source_ignored, destination_ignored) = {
+            let matcher = self.ignore_matcher.read().await;
+            (matcher.is_match(&source), matcher.is_match(&destination))
+        };
+
+        if destination_ignored {
+            tracing::debug!(target: "drive::commands", source = %source.display(), destination = %destination.display(), "Ignoring rename to ignored destination");
             return Ok(());
         }
-        drop(matcher);
+
+        let sync_root = self.config.read().await.data_root();
+        if source_ignored {
+            // An ignored temp file renamed over a tracked destination must not
+            // replace or drop the destination's inventory row; reconcile instead.
+            tracing::info!(
+                target: "drive::commands",
+                source = %source.display(),
+                destination = %destination.display(),
+                "Rename from ignored source onto tracked destination; reconciling destination"
+            );
+            if destination.starts_with(&sync_root) {
+                self.command_tx
+                    .send(MountCommand::Sync {
+                        local_paths: vec![destination],
+                        mode: SyncMode::FullHierarchy,
+                        user_initiated: false,
+                    })
+                    .context("failed to send sync command")?;
+            }
+            return Ok(());
+        }
 
         let source_path = source
             .to_str()
@@ -622,7 +647,6 @@ impl Mount {
         // whether that content was already dirty (or untracked inside the sync
         // root) before moving the inventory row, so replacing a file cannot be
         // mistaken for a clean remote move.
-        let sync_root = self.config.read().await.data_root();
         let needs_reconcile = match self.inventory.query_by_path(source_path)? {
             Some(metadata) => LocalFileInfo::from_path(&destination)
                 .ok()
@@ -725,6 +749,23 @@ impl Mount {
             return Ok(());
         }
 
+        // Only rename/move remotely when the source is tracked in inventory;
+        // untracked sources do not exist on the server yet and are reconciled
+        // in rename_completed.
+        let source_tracked = source
+            .to_str()
+            .and_then(|s| self.inventory.query_by_path(s).ok().flatten())
+            .is_some();
+        if !source_tracked {
+            tracing::debug!(
+                target: "drive::commands",
+                source = %source.display(),
+                target = %target.display(),
+                "Skipping remote rename for untracked source"
+            );
+            return Ok(());
+        }
+
         // If the source is a directory, the OS emits Remove/Create events for
         // every descendant in addition to the directory's own events. Suppress
         // the subtree for a short window — registered before the remote call so
@@ -742,27 +783,52 @@ impl Mount {
         let target_parent = target.parent().context("root cannot be moved")?;
         let source_parent = source.parent().context("root cannot be moved")?;
         if target_parent == source_parent {
-            match self
-                .cr_client
-                .rename_file(&RenameFileService {
-                    uri: local_path_to_cr_uri(source.clone(), sync_path, remote_path)?.to_string(),
-                    new_name: target
-                        .file_name()
-                        .context("target cannot be moved")?
-                        .to_string_lossy()
-                        .to_string(),
-                })
-                .await
-            {
+            let rename_req = RenameFileService {
+                uri: local_path_to_cr_uri(source.clone(), sync_path.clone(), remote_path.clone())?
+                    .to_string(),
+                new_name: target
+                    .file_name()
+                    .context("target cannot be moved")?
+                    .to_string_lossy()
+                    .to_string(),
+            };
+            match self.cr_client.rename_file(&rename_req).await {
                 Ok(_) => {
-
                     // Block the modify name events for rename (From for source, To for target)
                     self.event_blocker.register_once(
                         &EventKind::Modify(ModifyKind::Name(RenameMode::From)),
                         source.clone(),
                     );
-
-                    //self.task_queue.cancel_by_path(source.clone()).await?;
+                    return Ok(());
+                }
+                Err(ApiError::ApiError { code, .. })
+                    if code == ErrorCode::ObjectExisted as i32
+                        && !source.is_dir()
+                        && !target.is_dir() =>
+                {
+                    tracing::info!(
+                        target: "drive::commands",
+                        source = %source.display(),
+                        target = %target.display(),
+                        "Same-directory rename collided with existing remote file; deleting target before retry"
+                    );
+                    let target_uri = local_path_to_cr_uri(target.clone(), sync_path, remote_path)?
+                        .to_string();
+                    self.cr_client
+                        .delete_files(&DeleteFileService {
+                            uris: vec![target_uri],
+                            unlink: None,
+                            skip_soft_delete: None,
+                        })
+                        .await?;
+                    if let Err(retry_err) = self.cr_client.rename_file(&rename_req).await {
+                        tracing::error!(target: "drive::commands", error = %retry_err, "Failed to rename file after removing colliding target");
+                        return Err(retry_err.into());
+                    }
+                    self.event_blocker.register_once(
+                        &EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+                        source.clone(),
+                    );
                     return Ok(());
                 }
                 Err(e) => {
@@ -849,17 +915,28 @@ impl Mount {
             // Filter out events that were pre-registered by rename operations
             let filtered_events = self.event_blocker.filter_events(events, &event_kind);
 
-            // Filter out events that are ignored
+            // Filter out events that are ignored. For two-path renames, keep the
+            // event when either endpoint is tracked so an atomic save from an
+            // ignored temp file onto a tracked destination still reconciles.
             let matcher = self.ignore_matcher.read().await;
             let filtered_events: Vec<Event> = filtered_events
                 .into_iter()
                 .filter(|event| {
-                    let dominated_path = &event.paths[0];
-                    let is_ignored = matcher.is_match(dominated_path);
+                    let Some(first_path) = event.paths.first() else {
+                        return false;
+                    };
+                    let is_ignored = match &event_kind {
+                        EventKind::Modify(ModifyKind::Name(RenameMode::Both))
+                            if event.paths.len() >= 2 =>
+                        {
+                            matcher.is_match(first_path) && matcher.is_match(&event.paths[1])
+                        }
+                        _ => matcher.is_match(first_path),
+                    };
                     if is_ignored {
                         tracing::trace!(
                             target: "drive::commands",
-                            path = %dominated_path.display(),
+                            path = %first_path.display(),
                             "Ignoring event for path matching ignore pattern"
                         );
                     }
@@ -883,7 +960,7 @@ impl Mount {
 
             if path_uri_mappings.is_empty() {
                 tracing::warn!(target: "drive::commands", "No valid URIs to process");
-                return Ok(());
+                continue;
             }
 
             match event_kind {
@@ -1077,6 +1154,34 @@ impl Mount {
                 continue;
             }
 
+            let (source_ignored, target_ignored) = {
+                let matcher = self.ignore_matcher.read().await;
+                (
+                    matcher.is_match(&event.paths[0]),
+                    matcher.is_match(&event.paths[1]),
+                )
+            };
+
+            if target_ignored {
+                if !source_ignored {
+                    if let Err(e) = self.task_queue.cancel_by_path(event.paths[0].clone()).await {
+                        tracing::error!(target: "drive::commands", path = %event.paths[0].display(), error = %e, "Failed to cancel tasks");
+                    }
+                }
+                continue;
+            }
+
+            if source_ignored {
+                tracing::info!(
+                    target: "drive::commands",
+                    source = %event.paths[0].display(),
+                    target = %event.paths[1].display(),
+                    "Atomic save from ignored temp file onto tracked path; reconciling target"
+                );
+                self.enqueue_upload_for_existing_file(&event.paths[1]).await;
+                continue;
+            }
+
             let to_file_info = match LocalFileInfo::from_path(event.paths[1].as_path()) {
                 Ok(info) => info,
                 Err(e) => {
@@ -1137,6 +1242,9 @@ impl Mount {
                     continue;
                 }
             };
+            if !placeholder_info.exists {
+                continue;
+            }
             if placeholder_info.is_directory() {
                 #[cfg(not(windows))]
                 {
@@ -1241,20 +1349,97 @@ impl Mount {
             if snapshot_differs || (!placeholder_info.in_sync() && !snapshot_matches) {
                 tracing::debug!(target: "drive::commands", path = %path.display(), "Queuing upload task for modified file");
                 let payload = TaskPayload::upload(path.clone());
-                let result = self
-                    .task_queue
-                    .enqueue(payload)
-                    .await
-                    .context("Failed to enqueue upload task");
-                if result.is_err() {
-                    tracing::error!(target: "drive::commands", path = %path.display(), error = ?result, "Failed to enqueue upload task");
-                    continue;
+                match self.task_queue.enqueue_if_absent(payload).await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        tracing::debug!(target: "drive::commands", path = %path.display(), "Upload task already active for modified file");
+                    }
+                    Err(e) => {
+                        tracing::error!(target: "drive::commands", path = %path.display(), error = %e, "Failed to enqueue upload task");
+                    }
                 }
                 continue;
             }
         }
 
         Ok(())
+    }
+
+    async fn enqueue_upload_for_existing_file(&self, path: &Path) {
+        let local_info = match LocalFileInfo::from_path(path) {
+            Ok(info) if info.exists => info,
+            Ok(_) => return,
+            Err(e) => {
+                tracing::error!(
+                    target: "drive::commands",
+                    path = %path.display(),
+                    error = %e,
+                    "Failed to get local file info"
+                );
+                return;
+            }
+        };
+
+        if local_info.is_directory() {
+            if let Err(e) = self.command_tx.send(MountCommand::Sync {
+                local_paths: vec![path.to_path_buf()],
+                mode: SyncMode::PathOnly,
+                user_initiated: false,
+            }) {
+                tracing::error!(
+                    target: "drive::commands",
+                    path = %path.display(),
+                    error = %e,
+                    "Failed to send Sync command for existing directory"
+                );
+            }
+            return;
+        }
+
+        let meta = path
+            .to_str()
+            .and_then(|p| self.inventory.query_by_path(p).ok().flatten());
+        let snapshot_differs = meta
+            .as_ref()
+            .is_some_and(|m| local_snapshot_differs(m, &local_info));
+
+        let already_synced = if local_info.is_placeholder() {
+            local_info.in_sync() && !snapshot_differs
+        } else {
+            #[cfg(windows)]
+            {
+                false
+            }
+            #[cfg(not(windows))]
+            {
+                meta.as_ref()
+                    .is_some_and(|m| m.local_updated_at.is_some() && m.local_size.is_some())
+                    && !snapshot_differs
+            }
+        };
+        if already_synced {
+            return;
+        }
+
+        let payload = TaskPayload::upload(path.to_path_buf());
+        match self.task_queue.enqueue_if_absent(payload).await {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                tracing::debug!(
+                    target: "drive::commands",
+                    path = %path.display(),
+                    "Upload task already queued for path"
+                );
+            }
+            Err(e) => {
+                tracing::error!(
+                    target: "drive::commands",
+                    path = %path.display(),
+                    error = %e,
+                    "Failed to enqueue upload task"
+                );
+            }
+        }
     }
 
     async fn process_fs_create_events(
@@ -1271,6 +1456,13 @@ impl Mount {
         );
 
         for (_remote_uri, path) in path_uri_mappings {
+            if matches!(
+                std::fs::symlink_metadata(&path),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound
+            ) {
+                continue;
+            }
+
             // Skip creates produced by engine IO (downloads, FUSE hydration
             // moves a file in): an inventory snapshot matching the on-disk
             // state means the content is already the synced version.
@@ -1289,11 +1481,24 @@ impl Mount {
             }
 
             let payload = TaskPayload::upload(path.clone());
-
-            self.task_queue
-                .enqueue(payload)
-                .await
-                .context("Failed to enqueue upload task")?;
+            match self.task_queue.enqueue_if_absent(payload).await {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    tracing::debug!(
+                        target: "drive::commands",
+                        path = %path.display(),
+                        "Upload task already active for created path"
+                    );
+                }
+                Err(err) => {
+                    tracing::error!(
+                        target: "drive::commands",
+                        path = %path.display(),
+                        error = %err,
+                        "Failed to enqueue upload task for created path"
+                    );
+                }
+            }
         }
 
         Ok(())
@@ -1303,8 +1508,9 @@ impl Mount {
     /// and updating the local inventory.
     ///
     /// This function:
-    /// 1. Converts local paths to remote URIs
-    /// 2. Sends batch delete request to the server
+    /// 1. Verifies each candidate path is actually absent on disk (so overwrite
+    ///    batches containing Remove + Create/Rename never delete the replacement)
+    /// 2. Cancels tasks and sends batch delete for truly missing paths
     /// 3. Handles partial failures in batch operations
     /// 4. Updates local inventory for successfully deleted files
     async fn process_fs_delete_events(
@@ -1320,10 +1526,65 @@ impl Mount {
             "Processing filesystem delete events"
         );
 
-        let uris: Vec<String> = path_uri_mappings.keys().cloned().collect();
+        let mut deleted_mappings: HashMap<String, PathBuf> = HashMap::new();
+        let mut existing_paths: Vec<PathBuf> = Vec::new();
+        let mut resync_paths: Vec<PathBuf> = Vec::new();
+
+        for (uri, path) in path_uri_mappings {
+            match std::fs::symlink_metadata(&path) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    deleted_mappings.insert(uri, path);
+                }
+                Ok(_) => {
+                    existing_paths.push(path);
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        target: "drive::commands",
+                        path = %path.display(),
+                        error = %err,
+                        "Failed to inspect deleted path on disk; skipping remote delete and scheduling reconcile"
+                    );
+                    resync_paths.push(path);
+                }
+            }
+        }
+
+        for path in existing_paths {
+            tracing::info!(
+                target: "drive::commands",
+                path = %path.display(),
+                "Skipping remote delete for path that still exists on disk; scheduling upload/reconcile"
+            );
+            if path.is_dir() {
+                resync_paths.push(path);
+            } else {
+                self.enqueue_upload_for_existing_file(&path).await;
+            }
+        }
+
+        if !resync_paths.is_empty() {
+            if let Err(err) = self.command_tx.send(MountCommand::Sync {
+                local_paths: resync_paths,
+                mode: SyncMode::PathOnly,
+                user_initiated: false,
+            }) {
+                tracing::error!(
+                    target: "drive::commands",
+                    error = %err,
+                    "Failed to send Sync command for surviving paths"
+                );
+            }
+        }
+
+        if deleted_mappings.is_empty() {
+            return Ok(());
+        }
+
+        let uris: Vec<String> = deleted_mappings.keys().cloned().collect();
 
         // cancel related tasks
-        for path in path_uri_mappings.values() {
+        for path in deleted_mappings.values() {
             let result = self.task_queue.cancel_by_path(path.as_path()).await;
             match result {
                 Ok(count) => {
@@ -1361,7 +1622,7 @@ impl Mount {
                     "Successfully deleted all files from server"
                 );
                 // All deletions succeeded
-                path_uri_mappings.values().cloned().collect()
+                deleted_mappings.values().cloned().collect()
             }
             Err(e) => {
                 tracing::error!(
@@ -1369,7 +1630,7 @@ impl Mount {
                     error = %e,
                     "Batch delete operation failed"
                 );
-                self.handle_delete_error(e, &path_uri_mappings).await?
+                self.handle_delete_error(e, &deleted_mappings).await?
             }
         };
 
@@ -1516,5 +1777,531 @@ impl Mount {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drive::mounts::{Credentials, DriveConfig, DriveSyncMode};
+    use crate::inventory::{InventoryDb, MetadataEntry, TaskStatus};
+    use axum::{
+        Router,
+        body::Body,
+        extract::State,
+        http::{Method, Request, StatusCode},
+        response::IntoResponse,
+        routing::any,
+    };
+    use std::sync::{Arc, Mutex};
+    use tempfile::TempDir;
+    use tokio::sync::mpsc;
+
+    #[derive(Debug, Clone)]
+    struct RecordedRequest {
+        method: Method,
+        path: String,
+        body: String,
+    }
+
+    #[derive(Clone)]
+    struct MockServerState {
+        requests: Arc<Mutex<Vec<RecordedRequest>>>,
+        rename_attempt: Arc<Mutex<usize>>,
+        collide_first_rename: bool,
+    }
+
+    impl MockServerState {
+        fn new(collide_first_rename: bool) -> Self {
+            Self {
+                requests: Arc::new(Mutex::new(Vec::new())),
+                rename_attempt: Arc::new(Mutex::new(0)),
+                collide_first_rename,
+            }
+        }
+    }
+
+    async fn mock_handler(
+        State(state): State<MockServerState>,
+        req: Request<Body>,
+    ) -> impl IntoResponse {
+        let method = req.method().clone();
+        let path = req.uri().path().to_string();
+        let bytes = axum::body::to_bytes(req.into_body(), 1024 * 1024)
+            .await
+            .unwrap_or_default();
+        let body = String::from_utf8_lossy(&bytes).to_string();
+
+        state.requests.lock().unwrap().push(RecordedRequest {
+            method: method.clone(),
+            path: path.clone(),
+            body,
+        });
+
+        if method == Method::POST && path == "/api/v4/file/rename" {
+            let mut attempt = state.rename_attempt.lock().unwrap();
+            *attempt += 1;
+            if state.collide_first_rename && *attempt == 1 {
+                return (
+                    StatusCode::OK,
+                    axum::Json(serde_json::json!({
+                        "code": ErrorCode::ObjectExisted as i32,
+                        "msg": "object existed"
+                    })),
+                );
+            }
+            return (
+                StatusCode::OK,
+                axum::Json(serde_json::json!({
+                    "code": 0,
+                    "msg": "ok",
+                    "data": {
+                        "type": 0,
+                        "id": "file-1",
+                        "name": "target.txt",
+                        "created_at": "2026-01-01T00:00:00Z",
+                        "updated_at": "2026-01-01T00:00:00Z",
+                        "size": 12,
+                        "path": "cloudreve://my/target.txt"
+                    }
+                })),
+            );
+        }
+
+        if method == Method::DELETE && path == "/api/v4/file" {
+            return (
+                StatusCode::OK,
+                axum::Json(serde_json::json!({
+                    "code": 0,
+                    "msg": "ok"
+                })),
+            );
+        }
+
+        (
+            StatusCode::NOT_FOUND,
+            axum::Json(serde_json::json!({
+                "code": 404,
+                "msg": "not found"
+            })),
+        )
+    }
+
+    async fn spawn_mock_server(
+        collide_first_rename: bool,
+    ) -> (String, MockServerState, tokio::task::JoinHandle<()>) {
+        let state = MockServerState::new(collide_first_rename);
+        let app = Router::new()
+            .fallback(any(mock_handler))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{}", addr), state, handle)
+    }
+
+    async fn create_mount_with_server(
+        temp_dir: &TempDir,
+        base_url: String,
+    ) -> (Arc<Mount>, Uuid, PathBuf) {
+        let db_path = temp_dir.path().join("inventory.db");
+        let inventory = Arc::new(InventoryDb::with_path(db_path).unwrap());
+        let sync_path = temp_dir.path().join("sync");
+        std::fs::create_dir_all(&sync_path).unwrap();
+        let drive_uuid = Uuid::new_v4();
+
+        // Valid dummy JWT carrying a non-empty `scopes` array so Client::set_tokens_with_expiry accepts it.
+        let jwt = "eyJhbGciOiJub25lIn0.eyJzY29wZXMiOlsiKiJdfQ.sig".to_string();
+        let config = DriveConfig {
+            id: drive_uuid.to_string(),
+            name: "Test Drive".to_string(),
+            instance_url: base_url,
+            remote_path: "cloudreve://my".to_string(),
+            credentials: Credentials {
+                access_token: Some(jwt),
+                refresh_token: "refresh".to_string(),
+                refresh_expires: "2099-01-01T00:00:00Z".to_string(),
+                access_expires: Some("2099-01-01T00:00:00Z".to_string()),
+            },
+            sync_path: sync_path.clone(),
+            icon_path: None,
+            raw_icon_path: None,
+            enabled: true,
+            user_id: "user".to_string(),
+            sync_mode: DriveSyncMode::Full,
+            sync_root_id: None,
+            package_identity_registered: false,
+            ignore_patterns: vec![],
+            extra: HashMap::new(),
+        };
+
+        let (manager_tx, _manager_rx) = mpsc::unbounded_channel();
+        let mount = Arc::new(Mount::new(config, inventory, manager_tx).await);
+        (mount, drive_uuid, sync_path)
+    }
+
+    #[tokio::test]
+    async fn delete_event_for_existing_file_preserves_remote_and_enqueues_upload() {
+        let temp_dir = TempDir::new().unwrap();
+        let (url, state, server) = spawn_mock_server(false).await;
+        let (mount, drive_uuid, sync_path) = create_mount_with_server(&temp_dir, url).await;
+
+        let file_path = sync_path.join("photo.png");
+        std::fs::write(&file_path, b"updated-image-bytes").unwrap();
+        mount
+            .inventory
+            .insert(
+                &MetadataEntry::new(drive_uuid, file_path.to_str().unwrap(), false)
+                    .with_etag("v1")
+                    .with_local_snapshot(1_000, 3),
+            )
+            .unwrap();
+
+        let mut events: GroupedFsEvents = HashMap::new();
+        events.insert(
+            EventKind::Create(CreateKind::Any),
+            vec![Event::new(EventKind::Create(CreateKind::File)).add_path(file_path.clone())],
+        );
+        events.insert(
+            EventKind::Modify(ModifyKind::Any),
+            vec![Event::new(EventKind::Modify(ModifyKind::Data(
+                notify_debouncer_full::notify::event::DataChange::Content,
+            )))
+            .add_path(file_path.clone())],
+        );
+        events.insert(
+            EventKind::Remove(RemoveKind::Any),
+            vec![Event::new(EventKind::Remove(RemoveKind::File)).add_path(file_path.clone())],
+        );
+
+        mount.process_fs_events(events).await.unwrap();
+
+        let recorded = state.requests.lock().unwrap().clone();
+        assert!(
+            !recorded
+                .iter()
+                .any(|r| r.method == Method::DELETE && r.path == "/api/v4/file"),
+            "unexpected remote delete for surviving file: {:?}",
+            recorded
+        );
+        let entry = mount
+            .inventory
+            .query_by_path(file_path.to_str().unwrap())
+            .unwrap()
+            .expect("inventory row must be preserved");
+        assert_eq!(entry.etag, "v1");
+
+        let tasks = mount.inventory.list_tasks(Some(&mount.id), None).unwrap();
+        assert!(
+            tasks
+                .iter()
+                .any(|t| t.local_path == file_path.to_string_lossy()
+                    && t.task_type == "upload"
+                    && t.status != TaskStatus::Cancelled),
+            "expected non-cancelled upload task, got: {:?}",
+            tasks
+        );
+
+        mount.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn delete_event_only_for_existing_file_enqueues_upload_without_deleting_remote() {
+        let temp_dir = TempDir::new().unwrap();
+        let (url, state, server) = spawn_mock_server(false).await;
+        let (mount, drive_uuid, sync_path) = create_mount_with_server(&temp_dir, url).await;
+
+        let file_path = sync_path.join("report.pdf");
+        std::fs::write(&file_path, b"replacement-content").unwrap();
+        mount
+            .inventory
+            .insert(
+                &MetadataEntry::new(drive_uuid, file_path.to_str().unwrap(), false)
+                    .with_etag("v1")
+                    .with_local_snapshot(1_000, 5),
+            )
+            .unwrap();
+
+        let mut events: GroupedFsEvents = HashMap::new();
+        events.insert(
+            EventKind::Remove(RemoveKind::Any),
+            vec![Event::new(EventKind::Remove(RemoveKind::File)).add_path(file_path.clone())],
+        );
+
+        mount.process_fs_events(events).await.unwrap();
+
+        let recorded = state.requests.lock().unwrap().clone();
+        assert!(
+            !recorded
+                .iter()
+                .any(|r| r.method == Method::DELETE && r.path == "/api/v4/file"),
+            "unexpected remote delete: {:?}",
+            recorded
+        );
+        let entry = mount
+            .inventory
+            .query_by_path(file_path.to_str().unwrap())
+            .unwrap()
+            .expect("inventory row must be preserved");
+        assert_eq!(entry.etag, "v1");
+
+        let tasks = mount.inventory.list_tasks(Some(&mount.id), None).unwrap();
+        assert!(
+            tasks
+                .iter()
+                .any(|t| t.local_path == file_path.to_string_lossy()
+                    && t.task_type == "upload"
+                    && t.status != TaskStatus::Cancelled),
+            "expected upload task for surviving file, got: {:?}",
+            tasks
+        );
+
+        mount.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn delete_event_for_missing_file_deletes_remote_and_inventory() {
+        let temp_dir = TempDir::new().unwrap();
+        let (url, state, server) = spawn_mock_server(false).await;
+        let (mount, drive_uuid, sync_path) = create_mount_with_server(&temp_dir, url).await;
+
+        let missing_path = sync_path.join("gone.txt");
+        mount
+            .inventory
+            .insert(
+                &MetadataEntry::new(drive_uuid, missing_path.to_str().unwrap(), false)
+                    .with_etag("v1"),
+            )
+            .unwrap();
+
+        let mut events: GroupedFsEvents = HashMap::new();
+        events.insert(
+            EventKind::Remove(RemoveKind::Any),
+            vec![Event::new(EventKind::Remove(RemoveKind::File)).add_path(missing_path.clone())],
+        );
+
+        mount.process_fs_events(events).await.unwrap();
+
+        let recorded = state.requests.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].method, Method::DELETE);
+        assert_eq!(recorded[0].path, "/api/v4/file");
+        assert!(recorded[0].body.contains("cloudreve://my/gone.txt"));
+        assert!(
+            mount
+                .inventory
+                .query_by_path(missing_path.to_str().unwrap())
+                .unwrap()
+                .is_none()
+        );
+
+        mount.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn mixed_delete_batch_deletes_only_missing_files() {
+        let temp_dir = TempDir::new().unwrap();
+        let (url, state, server) = spawn_mock_server(false).await;
+        let (mount, drive_uuid, sync_path) = create_mount_with_server(&temp_dir, url).await;
+
+        let missing_path = sync_path.join("removed.png");
+        let surviving_path = sync_path.join("kept.png");
+        std::fs::write(&surviving_path, b"new-bytes-on-disk").unwrap();
+
+        mount
+            .inventory
+            .insert(
+                &MetadataEntry::new(drive_uuid, missing_path.to_str().unwrap(), false)
+                    .with_etag("v-removed"),
+            )
+            .unwrap();
+        mount
+            .inventory
+            .insert(
+                &MetadataEntry::new(drive_uuid, surviving_path.to_str().unwrap(), false)
+                    .with_etag("v-kept")
+                    .with_local_snapshot(1_000, 4),
+            )
+            .unwrap();
+
+        let mut events: GroupedFsEvents = HashMap::new();
+        events.insert(
+            EventKind::Remove(RemoveKind::Any),
+            vec![
+                Event::new(EventKind::Remove(RemoveKind::File)).add_path(missing_path.clone()),
+                Event::new(EventKind::Remove(RemoveKind::File)).add_path(surviving_path.clone()),
+            ],
+        );
+
+        mount.process_fs_events(events).await.unwrap();
+
+        let recorded = state.requests.lock().unwrap().clone();
+        let deletes: Vec<_> = recorded
+            .iter()
+            .filter(|r| r.method == Method::DELETE && r.path == "/api/v4/file")
+            .collect();
+        assert_eq!(deletes.len(), 1);
+        assert!(deletes[0].body.contains("cloudreve://my/removed.png"));
+        assert!(!deletes[0].body.contains("kept.png"));
+
+        assert!(
+            mount
+                .inventory
+                .query_by_path(missing_path.to_str().unwrap())
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            mount
+                .inventory
+                .query_by_path(surviving_path.to_str().unwrap())
+                .unwrap()
+                .unwrap()
+                .etag,
+            "v-kept"
+        );
+
+        let tasks = mount.inventory.list_tasks(Some(&mount.id), None).unwrap();
+        assert!(
+            tasks
+                .iter()
+                .any(|t| t.local_path == surviving_path.to_string_lossy()
+                    && t.task_type == "upload"
+                    && t.status != TaskStatus::Cancelled)
+        );
+
+        mount.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn ignored_temp_rename_onto_tracked_file_reconciles_without_remote_delete() {
+        let temp_dir = TempDir::new().unwrap();
+        let (url, state, server) = spawn_mock_server(false).await;
+        let (mount, drive_uuid, sync_path) = create_mount_with_server(&temp_dir, url).await;
+
+        let temp_source = sync_path.join("~save123.tmp");
+        let target_path = sync_path.join("design.png");
+        std::fs::write(&target_path, b"atomic-replacement-bytes").unwrap();
+        mount
+            .inventory
+            .insert(
+                &MetadataEntry::new(drive_uuid, target_path.to_str().unwrap(), false)
+                    .with_etag("v1")
+                    .with_local_snapshot(1_000, 4),
+            )
+            .unwrap();
+
+        let mut events: GroupedFsEvents = HashMap::new();
+        events.insert(
+            EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+            vec![
+                Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
+                    .add_path(temp_source)
+                    .add_path(target_path.clone()),
+            ],
+        );
+        events.insert(
+            EventKind::Remove(RemoveKind::Any),
+            vec![Event::new(EventKind::Remove(RemoveKind::File)).add_path(target_path.clone())],
+        );
+
+        mount.process_fs_events(events).await.unwrap();
+
+        let recorded = state.requests.lock().unwrap().clone();
+        assert!(
+            !recorded
+                .iter()
+                .any(|r| r.method == Method::DELETE && r.path == "/api/v4/file"),
+            "unexpected remote delete: {:?}",
+            recorded
+        );
+        assert_eq!(
+            mount
+                .inventory
+                .query_by_path(target_path.to_str().unwrap())
+                .unwrap()
+                .unwrap()
+                .etag,
+            "v1"
+        );
+        let tasks = mount.inventory.list_tasks(Some(&mount.id), None).unwrap();
+        assert!(
+            tasks
+                .iter()
+                .any(|t| t.local_path == target_path.to_string_lossy()
+                    && t.task_type == "upload"
+                    && t.status != TaskStatus::Cancelled),
+            "expected upload task for atomic save destination, got: {:?}",
+            tasks
+        );
+
+        mount.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn same_dir_rename_overwrite_deletes_colliding_target_and_retries() {
+        let temp_dir = TempDir::new().unwrap();
+        let (url, state, server) = spawn_mock_server(true).await;
+        let (mount, drive_uuid, sync_path) = create_mount_with_server(&temp_dir, url).await;
+
+        let source_path = sync_path.join("source.txt");
+        let target_path = sync_path.join("target.txt");
+        std::fs::write(&source_path, b"new-content").unwrap();
+        std::fs::write(&target_path, b"old-content").unwrap();
+        mount
+            .inventory
+            .insert(
+                &MetadataEntry::new(drive_uuid, source_path.to_str().unwrap(), false)
+                    .with_etag("v-src"),
+            )
+            .unwrap();
+
+        mount
+            .rename(source_path.clone(), target_path.clone())
+            .await
+            .unwrap();
+
+        let recorded = state.requests.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 3, "expected [rename, delete, rename], got: {:?}", recorded);
+        assert_eq!(recorded[0].method, Method::POST);
+        assert_eq!(recorded[0].path, "/api/v4/file/rename");
+        assert_eq!(recorded[1].method, Method::DELETE);
+        assert_eq!(recorded[1].path, "/api/v4/file");
+        assert!(recorded[1].body.contains("cloudreve://my/target.txt"));
+        assert_eq!(recorded[2].method, Method::POST);
+        assert_eq!(recorded[2].path, "/api/v4/file/rename");
+
+        mount.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn untracked_source_rename_skips_remote_rename() {
+        let temp_dir = TempDir::new().unwrap();
+        let (url, state, server) = spawn_mock_server(false).await;
+        let (mount, _drive_uuid, sync_path) = create_mount_with_server(&temp_dir, url).await;
+
+        let source_path = sync_path.join("untracked-tmp.txt");
+        let target_path = sync_path.join("target.txt");
+        std::fs::write(&source_path, b"temp").unwrap();
+
+        mount.rename(source_path, target_path).await.unwrap();
+
+        let recorded = state.requests.lock().unwrap().clone();
+        assert!(
+            recorded.is_empty(),
+            "untracked source should not invoke remote rename, got: {:?}",
+            recorded
+        );
+
+        mount.shutdown().await;
+        server.abort();
     }
 }

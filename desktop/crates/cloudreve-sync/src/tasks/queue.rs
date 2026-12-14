@@ -124,6 +124,21 @@ impl TaskQueue {
     }
 
     pub async fn enqueue(&self, payload: TaskPayload) -> Result<String> {
+        let local_path_display = payload.local_path_display();
+        let kind_str = payload.kind.as_str();
+        match self.enqueue_if_absent(payload).await? {
+            Some(task_id) => Ok(task_id),
+            None => Err(anyhow!(
+                "Task already exists for {} with type {}",
+                local_path_display,
+                kind_str
+            )),
+        }
+    }
+
+    /// Enqueue a task if no active task of the same kind already exists for its path.
+    /// Returns `Ok(Some(task_id))` when inserted, or `Ok(None)` when already active.
+    pub async fn enqueue_if_absent(&self, payload: TaskPayload) -> Result<Option<String>> {
         if self.shutting_down.load(Ordering::SeqCst) {
             return Err(anyhow!("task queue is shutting down"));
         }
@@ -164,16 +179,12 @@ impl TaskQueue {
             .with_context(|| format!("Failed to persist task {}", task_id))?;
 
         if !inserted {
-            return Err(anyhow!(
-                "Task already exists for {} with type {}",
-                payload.local_path_display(),
-                payload.kind.as_str()
-            ));
+            return Ok(None);
         }
 
         let payload = payload.with_task_id(task_id.clone());
         self.dispatch_task(task_id.clone(), payload)?;
-        Ok(task_id)
+        Ok(Some(task_id))
     }
 
     pub fn list_active_tasks(&self) -> Result<Vec<TaskRecord>> {
