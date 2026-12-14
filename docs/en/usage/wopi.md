@@ -55,17 +55,19 @@ After the container starts, configure Nginx or another web server to reverse pro
 
 OnlyOffice has supported the WOPI protocol since version 6.4. Please refer to the official documentation to deploy your [OnlyOffice](https://helpcenter.onlyoffice.com/) instance. It's recommended to use [Docker-DocumentServer](https://github.com/ONLYOFFICE/Docker-DocumentServer) for quick deployment.
 
-Refer to the [official documentation](https://helpcenter.onlyoffice.com/installation/docs-developer-configuring.aspx#WOPI) to configure OnlyOffice to enable WOPI functionality. If using Docker, you can specify `WOPI_ENABLED` as `true` when creating the container:
+Refer to the [official documentation](https://helpcenter.onlyoffice.com/installation/docs-developer-configuring.aspx#WOPI) to configure OnlyOffice to enable WOPI functionality. If using Docker, you can specify `WOPI_ENABLED` as `true` when creating the container. Starting with **OnlyOffice 10.0**, you must also explicitly allow your Cloudreve domain or IP via `IP_FILTER_RULES`:
 
 ```sh
-docker run -i -t -d -p 8080:80 -e WOPI_ENABLED=true onlyoffice/documentserver
+docker run -i -t -d -p 8080:80 \
+  -e WOPI_ENABLED=true \
+  -e IP_FILTER_RULES="allow <your Cloudreve domain or IP>; deny all" \
+  onlyoffice/documentserver
 ```
 
 ::: warning
 
-OnlyOffice DocumentServer 10.0+ refuses WOPI connections to hosts that are not listed in its egress IP filter, and replies with `Access forbidden`. Add the IP address(es) of your Cloudreve server to `services.CoAuthoring.ipfilter.rules` in the DocumentServer configuration (see [OnlyOffice IP filter documentation](https://helpcenter.onlyoffice.com/docs/installation/docs-developer-configuring.aspx)), e.g. via `/etc/onlyoffice/documentserver/local.json`, then restart the DocumentServer services.
-
-On older versions, OnlyOffice does not support filtering WOPI request sources. If you have public-facing requirements, please use an external application firewall to check if the `wopisrc` parameter in preview page requests is from the expected Cloudreve site.
+- **OnlyOffice 10.0 and later**: `wopi.requireIpFilterRule` is enabled by default, requiring an explicit allow rule for the WOPI host (the default wildcard `*` rule is rejected). If you do not configure `IP_FILTER_RULES` or add your Cloudreve domain/IP to `services.CoAuthoring.ipfilter.rules` in `/etc/onlyoffice/documentserver/local.json`, opening files will fail with **`Access forbidden` (403)** (see the OnlyOffice [IP filter configuration guide](https://helpcenter.onlyoffice.com/docs/configuration/enterprise/docker/configure-ipfilter)).
+- **OnlyOffice versions earlier than 10.0**: WOPI request sources are not filtered by default. If you expose OnlyOffice publicly, use an external application firewall to verify that the `wopisrc` parameter in preview page requests points to your expected Cloudreve site.
 
 :::
 

@@ -1,4 +1,5 @@
 import {
+  alpha,
   Box,
   Checkbox,
   Chip,
@@ -27,7 +28,7 @@ import { openShareEditByID } from "../../../redux/thunks/share.ts";
 import SessionManager from "../../../session";
 import { copyToClipboard } from "../../../util/index.ts";
 import { DefaultCloseAction } from "../../Common/Snackbar/snackbar.tsx";
-import { NoWrapBox, NoWrapTypography } from "../../Common/StyledComponents.tsx";
+import { NoWrapBox } from "../../Common/StyledComponents.tsx";
 import TimeBadge from "../../Common/TimeBadge.tsx";
 import { DenseDivider, SquareMenuItem } from "../../FileManager/ContextMenu/ContextMenu.tsx";
 import FileTypeIcon from "../../FileManager/Explorer/FileTypeIcon.tsx";
@@ -39,6 +40,7 @@ import HistoryOutlined from "../../Icons/HistoryOutlined.tsx";
 import LinkEdit from "../../Icons/LinkEdit.tsx";
 import LockClosedOutlined from "../../Icons/LockClosedOutlined.tsx";
 import Open from "../../Icons/Open.tsx";
+import Tag from "../../Icons/Tag.tsx";
 import { SummaryButton } from "../Tasks/TaskCard.tsx";
 
 export interface ShareCardProps {
@@ -272,11 +274,36 @@ const ShareCard = ({ share, onShareDeleted, onLoad, loading, selecting, selected
                 )}
               </Box>
               {share?.note && (
-                <Tooltip title={share.note}>
-                  <NoWrapTypography variant={"body2"} color={"text.secondary"}>
-                    {share.note}
-                  </NoWrapTypography>
-                </Tooltip>
+                <Box sx={{ mt: 0.25, display: "flex", alignItems: "center", minWidth: 0 }}>
+                  <Tooltip title={share.note} enterDelay={300}>
+                    <Box
+                      sx={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 0.4,
+                        minWidth: 0,
+                        px: 0.65,
+                        height: 18,
+                        borderRadius: 0.75,
+                        bgcolor: (theme) =>
+                          alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.16 : 0.08),
+                        color: (theme) =>
+                          theme.palette.mode === "dark"
+                            ? theme.palette.primary.light
+                            : theme.palette.primary.dark,
+                      }}
+                    >
+                      <Tag sx={{ fontSize: 12, flexShrink: 0, opacity: 0.85 }} />
+                      <Typography
+                        variant="caption"
+                        noWrap
+                        sx={{ fontSize: "0.72rem", lineHeight: 1, fontWeight: 500 }}
+                      >
+                        {share.note}
+                      </Typography>
+                    </Box>
+                  </Tooltip>
+                </Box>
               )}
               <Box>
                 <Tooltip title={share?.name ?? ""}>

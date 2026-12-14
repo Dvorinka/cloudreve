@@ -14,7 +14,6 @@ arch="${4:?target arch (amd64/arm64)}"
 tag="${5:?release tag}"
 
 img="ghcr.io/dvorinka/cloudreve"
-cache="buildcache${suffix}-$(echo "$platform" | cut -d/ -f2)"
 
 ctx="$(mktemp -d)"
 trap 'rm -rf "$ctx"' EXIT
@@ -27,8 +26,8 @@ cp "$bin" "$ctx/cloudreve"
 
 docker buildx build "$ctx" \
   --platform="$platform" \
+  --pull \
+  --no-cache \
   --provenance=false --sbom=false \
-  --cache-from "type=registry,ref=$img:$cache" \
-  --cache-to "type=registry,ref=$img:$cache,mode=max" \
   -t "$img:${tag}${suffix}-$(echo "$platform" | cut -d/ -f2)" \
   --push
