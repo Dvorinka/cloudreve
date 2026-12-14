@@ -106,6 +106,8 @@ pub struct AppState {
 
 /// Global cell to store the app state once initialization is complete
 static APP_STATE: OnceCell<AppState> = OnceCell::const_new();
+static APP_STATE_INIT_ERROR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static APP_STATE_READY: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 /// Initialize the sync service (DriveManager, shell services, etc.)
 async fn init_sync_service(app: AppHandle) -> anyhow::Result<()> {
@@ -179,9 +181,7 @@ async fn init_sync_service(app: AppHandle) -> anyhow::Result<()> {
     APP_STATE
         .set(state)
         .map_err(|_| anyhow::anyhow!("App state already initialized"))?;
-
-    // Store in Tauri's managed state as well for commands
-    app.manage(AppStateHandle);
+    APP_STATE_READY.notify_waiters();
 
     // Dispatch share deep links that arrived while the sync service was still
     // initializing, then handle a `cloudreve://` URL passed on our own argv —
@@ -267,9 +267,55 @@ pub fn schedule_update_dock_visibility(app: &AppHandle) {
     });
 }
 
+async fn wait_for_state<'a, T>(
+    cell: &'a OnceCell<T>,
+    err_cell: &'a std::sync::OnceLock<String>,
+    notify: &'a tokio::sync::Notify,
+    timeout: std::time::Duration,
+) -> Result<&'a T, String> {
+    if let Some(state) = cell.get() {
+        return Ok(state);
+    }
+    if let Some(err) = err_cell.get() {
+        return Err(format!("Sync service failed to initialize: {}", err));
+    }
+
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        // Register the waiter before re-checking to avoid missing a notify_waiters().
+        let notified = notify.notified();
+        if let Some(state) = cell.get() {
+            return Ok(state);
+        }
+        if let Some(err) = err_cell.get() {
+            return Err(format!("Sync service failed to initialize: {}", err));
+        }
+
+        if tokio::time::timeout_at(deadline, notified).await.is_err() {
+            if let Some(state) = cell.get() {
+                return Ok(state);
+            }
+            if let Some(err) = err_cell.get() {
+                return Err(format!("Sync service failed to initialize: {}", err));
+            }
+            return Err("Sync service is still initializing; please retry".to_string());
+        }
+    }
+}
+
 impl AppStateHandle {
     pub fn get(&self) -> Option<&'static AppState> {
         APP_STATE.get()
+    }
+
+    pub async fn require(&self) -> Result<&'static AppState, String> {
+        wait_for_state(
+            &APP_STATE,
+            &APP_STATE_INIT_ERROR,
+            &APP_STATE_READY,
+            std::time::Duration::from_secs(30),
+        )
+        .await
     }
 }
 
@@ -617,12 +663,18 @@ pub fn run() {
                 }
             });
 
+            // Manage the handle synchronously before any UI command runs so Tauri
+            // never rejects invocations with "state not managed" during startup.
+            app.manage(AppStateHandle);
+
             // Spawn async setup task - this runs in the background
             // while the app continues to start
             let app_handle = app.handle().clone();
             spawn(async move {
                 if let Err(e) = init_sync_service(app_handle).await {
                     tracing::error!(target: "main", error = %e, "Failed to initialize sync service");
+                    let _ = APP_STATE_INIT_ERROR.set(e.to_string());
+                    APP_STATE_READY.notify_waiters();
                 }
             });
 
@@ -806,5 +858,80 @@ mod tests {
         assert_eq!(entries[1].1, "Add new drive");
         assert_eq!(entries[2].1, "Settings");
         assert_eq!(entries[3].1, "Quit");
+    }
+
+    #[tokio::test]
+    async fn wait_for_state_returns_immediately_when_ready() {
+        let cell: OnceCell<u32> = OnceCell::const_new();
+        let err_cell: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let notify = tokio::sync::Notify::const_new();
+        cell.set(42).unwrap();
+
+        let val = wait_for_state(&cell, &err_cell, &notify, std::time::Duration::from_millis(50))
+            .await
+            .unwrap();
+        assert_eq!(*val, 42);
+    }
+
+    #[tokio::test]
+    async fn wait_for_state_unblocks_on_delayed_init() {
+        let cell = std::sync::Arc::new(OnceCell::const_new());
+        let err_cell = std::sync::Arc::new(std::sync::OnceLock::new());
+        let notify = std::sync::Arc::new(tokio::sync::Notify::const_new());
+
+        let c = cell.clone();
+        let n = notify.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let _ = c.set(77u32);
+            n.notify_waiters();
+        });
+
+        let val = wait_for_state(
+            &cell,
+            &err_cell,
+            &notify,
+            std::time::Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(*val, 77);
+    }
+
+    #[tokio::test]
+    async fn wait_for_state_reports_init_error() {
+        let cell = std::sync::Arc::new(OnceCell::<u32>::const_new());
+        let err_cell = std::sync::Arc::new(std::sync::OnceLock::new());
+        let notify = std::sync::Arc::new(tokio::sync::Notify::const_new());
+
+        let e = err_cell.clone();
+        let n = notify.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let _ = e.set("boom".to_string());
+            n.notify_waiters();
+        });
+
+        let err = wait_for_state(
+            &cell,
+            &err_cell,
+            &notify,
+            std::time::Duration::from_secs(1),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("boom"), "unexpected error: {}", err);
+    }
+
+    #[tokio::test]
+    async fn wait_for_state_times_out_when_uninitialized() {
+        let cell: OnceCell<u32> = OnceCell::const_new();
+        let err_cell: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let notify = tokio::sync::Notify::const_new();
+
+        let err = wait_for_state(&cell, &err_cell, &notify, std::time::Duration::from_millis(25))
+            .await
+            .unwrap_err();
+        assert!(err.contains("still initializing"), "unexpected error: {}", err);
     }
 }

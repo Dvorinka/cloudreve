@@ -68,9 +68,7 @@ pub async fn is_dir_empty(path: String) -> CommandResult<bool> {
 /// List all configured drives
 #[tauri::command]
 pub async fn list_drives(state: State<'_, AppStateHandle>) -> CommandResult<Vec<DriveConfig>> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not yet initialized".to_string())?;
+    let app_state = state.require().await?;
     Ok(app_state.drive_manager.list_drives().await)
 }
 
@@ -97,9 +95,7 @@ pub async fn add_drive(
     state: State<'_, AppStateHandle>,
     config: AddDriveArgs,
 ) -> CommandResult<String> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not yet initialized".to_string())?;
+    let app_state = state.require().await?;
 
     // Validate local_path for new drives (not for reauthorization)
     if config.drive_id.is_none() && is_root_drive(&config.local_path) {
@@ -201,9 +197,7 @@ pub async fn remove_drive(
     state: State<'_, AppStateHandle>,
     drive_id: String,
 ) -> CommandResult<Option<DriveConfig>> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not yet initialized".to_string())?;
+    let app_state = state.require().await?;
 
     let result = app_state
         .drive_manager
@@ -229,9 +223,7 @@ pub async fn reconnect_drive(
     state: State<'_, AppStateHandle>,
     drive_id: String,
 ) -> CommandResult<()> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not yet initialized".to_string())?;
+    let app_state = state.require().await?;
     let mount = app_state
         .drive_manager
         .get_drive(&drive_id)
@@ -249,9 +241,7 @@ pub async fn get_ignore_patterns(
     state: State<'_, AppStateHandle>,
     drive_id: String,
 ) -> CommandResult<Vec<String>> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not yet initialized".to_string())?;
+    let app_state = state.require().await?;
     app_state
         .drive_manager
         .get_ignore_patterns(&drive_id)
@@ -266,9 +256,7 @@ pub async fn set_ignore_patterns(
     drive_id: String,
     patterns: Vec<String>,
 ) -> CommandResult<()> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not yet initialized".to_string())?;
+    let app_state = state.require().await?;
 
     app_state
         .drive_manager
@@ -291,9 +279,7 @@ pub async fn get_status_summary(
     state: State<'_, AppStateHandle>,
     drive_id: Option<String>,
 ) -> CommandResult<StatusSummary> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not yet initialized".to_string())?;
+    let app_state = state.require().await?;
     app_state
         .drive_manager
         .get_status_summary(drive_id.as_deref())
@@ -310,9 +296,7 @@ pub async fn resolve_conflict(
     path: String,
     action: String,
 ) -> CommandResult<()> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not yet initialized".to_string())?;
+    let app_state = state.require().await?;
     // Keep the frontend contract string-based so TS does not need to mirror the
     // Rust enum layout. The accepted values are the same action IDs used by the
     // Windows shell/toast resolver.
@@ -337,9 +321,7 @@ pub async fn resolve_all_conflicts(
     drive_id: Option<String>,
     action: String,
 ) -> CommandResult<(usize, usize)> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not yet initialized".to_string())?;
+    let app_state = state.require().await?;
     let action = ConflictAction::from_str(&action)
         .ok_or_else(|| format!("Invalid conflict action: {action}"))?;
 
@@ -388,9 +370,7 @@ pub async fn resolve_all_conflicts(
 /// Get all drives with their status information for the settings UI
 #[tauri::command]
 pub async fn get_drives_info(state: State<'_, AppStateHandle>) -> CommandResult<Vec<DriveInfo>> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not yet initialized".to_string())?;
+    let app_state = state.require().await?;
     app_state
         .drive_manager
         .get_drives_info()
@@ -996,9 +976,7 @@ pub async fn create_share(
     uri: String,
     options: ShareOptions,
 ) -> CommandResult<String> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not yet initialized".to_string())?;
+    let app_state = state.require().await?;
 
     let mount = app_state
         .drive_manager
@@ -1034,9 +1012,7 @@ pub async fn get_share(
     drive_id: String,
     uri: String,
 ) -> CommandResult<Option<cloudreve_sync::Share>> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not yet initialized".to_string())?;
+    let app_state = state.require().await?;
 
     let mount = app_state
         .drive_manager
@@ -1059,9 +1035,7 @@ pub async fn update_share(
     uri: String,
     options: ShareOptions,
 ) -> CommandResult<String> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not yet initialized".to_string())?;
+    let app_state = state.require().await?;
 
     let mount = app_state
         .drive_manager
@@ -1096,9 +1070,7 @@ pub async fn list_acl(
     drive_id: String,
     uri: String,
 ) -> CommandResult<Vec<cloudreve_sync::AclEntry>> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not yet initialized".to_string())?;
+    let app_state = state.require().await?;
 
     let mount = app_state
         .drive_manager
@@ -1116,9 +1088,7 @@ pub async fn search_acl_subjects(
     drive_id: String,
     keyword: String,
 ) -> CommandResult<Vec<cloudreve_sync::AclSubject>> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not yet initialized".to_string())?;
+    let app_state = state.require().await?;
 
     let mount = app_state
         .drive_manager
@@ -1142,9 +1112,7 @@ pub async fn upsert_acl(
     subject_id: i64,
     permissions: Vec<String>,
 ) -> CommandResult<cloudreve_sync::AclEntry> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not initialized".to_string())?;
+    let app_state = state.require().await?;
 
     let mount = app_state
         .drive_manager
@@ -1171,9 +1139,7 @@ pub async fn delete_acl(
     uri: String,
     id: i64,
 ) -> CommandResult<()> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not initialized".to_string())?;
+    let app_state = state.require().await?;
 
     let mount = app_state
         .drive_manager
@@ -1195,9 +1161,7 @@ pub async fn list_file_activity(
     page_size: u32,
     share_id: Option<String>,
 ) -> CommandResult<cloudreve_sync::FileActivityResponse> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not initialized".to_string())?;
+    let app_state = state.require().await?;
 
     let mount = app_state
         .drive_manager
@@ -1218,9 +1182,7 @@ pub async fn delete_share(
     drive_id: String,
     share_id: String,
 ) -> CommandResult<()> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not yet initialized".to_string())?;
+    let app_state = state.require().await?;
 
     let mount = app_state
         .drive_manager
@@ -1973,9 +1935,7 @@ pub async fn show_update_window(app: AppHandle) -> CommandResult<()> {
 /// Ask every enabled drive to run a sync pass now.
 #[tauri::command]
 pub async fn sync_now(state: State<'_, AppStateHandle>) -> CommandResult<()> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not yet initialized".to_string())?;
+    let app_state = state.require().await?;
     let sender = app_state.drive_manager.get_command_sender();
     for drive in app_state.drive_manager.list_drives().await {
         if !drive.enabled {
@@ -1997,9 +1957,7 @@ pub async fn list_trash_files(
     page: i32,
     page_size: i32,
 ) -> CommandResult<cloudreve_sync::ListResponse> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not initialized".to_string())?;
+    let app_state = state.require().await?;
 
     let mount = app_state
         .drive_manager
@@ -2020,9 +1978,7 @@ pub async fn restore_files(
     drive_id: String,
     uris: Vec<String>,
 ) -> CommandResult<()> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not initialized".to_string())?;
+    let app_state = state.require().await?;
 
     let mount = app_state
         .drive_manager
@@ -2040,9 +1996,7 @@ pub async fn delete_files_permanently(
     drive_id: String,
     uris: Vec<String>,
 ) -> CommandResult<()> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not initialized".to_string())?;
+    let app_state = state.require().await?;
 
     let mount = app_state
         .drive_manager
@@ -2062,9 +2016,7 @@ pub async fn empty_trash(
     state: State<'_, AppStateHandle>,
     drive_id: String,
 ) -> CommandResult<()> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not initialized".to_string())?;
+    let app_state = state.require().await?;
 
     let mount = app_state
         .drive_manager
@@ -2160,9 +2112,7 @@ pub async fn cancel_transfer(
     drive_id: String,
     path: String,
 ) -> CommandResult<usize> {
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not initialized".to_string())?;
+    let app_state = state.require().await?;
 
     let mount = app_state
         .drive_manager
@@ -2295,9 +2245,7 @@ pub async fn read_text_file(
 ) -> CommandResult<String> {
     use tokio::io::AsyncReadExt;
 
-    let app_state = state
-        .get()
-        .ok_or_else(|| "App not yet initialized".to_string())?;
+    let app_state = state.require().await?;
     if !is_drive_content_path(app_state, std::path::Path::new(&path)).await {
         return Err("File is outside synced drives".to_string());
     }

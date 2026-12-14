@@ -1,4 +1,9 @@
-use std::{path::PathBuf, str::FromStr, sync::Arc, time::SystemTime};
+use std::{
+    path::{Path, PathBuf},
+    str::FromStr,
+    sync::Arc,
+    time::SystemTime,
+};
 
 use crate::utils::toast::send_conflict_toast;
 use crate::{
@@ -415,17 +420,7 @@ impl<'a> UploadTask<'a> {
 
     /// Upload a file using the new uploader module
     async fn upload_file_with_uploader(&mut self) -> Result<()> {
-        let local_file = self.local_file.as_ref().unwrap();
-        let file_size = local_file.local_file_info.file_size.unwrap_or(0);
-        let is_new_file = self.inventory_meta.is_none();
-
-        info!(
-            target: "tasks::upload",
-            task_id = %self.task.task_id,
-            local_path = %self.task.payload.local_path_display(),
-            file_size = file_size,
-            "Starting file upload"
-        );
+        const MAX_CONCURRENT_WRITE_RETRIES: usize = 2;
 
         // Get remote URI
         let uri = local_path_to_cr_uri(
@@ -436,8 +431,10 @@ impl<'a> UploadTask<'a> {
         .context("failed to convert local path to cloudreve uri")?
         .to_string();
 
+        let is_new_file = self.inventory_meta.is_none();
+
         // If conflict state is set to Override, omit previous_version to force upload without version check
-        let previous_version = if let Some(meta) = &self.inventory_meta {
+        let initial_previous_version = if let Some(meta) = &self.inventory_meta {
             if matches!(meta.conflict_state, Some(ConflictState::Override)) {
                 String::new() // Omit previous version when user chose to override
             } else {
@@ -447,45 +444,103 @@ impl<'a> UploadTask<'a> {
             String::new()
         };
 
-        let params = UploadParams {
-            local_path: self.task.payload.local_path.clone(),
-            remote_uri: uri,
-            file_size,
-            mime_type: None, // Could be detected from file extension
-            last_modified: local_file.local_file_info.last_modified.map(|t| {
-                t.duration_since(SystemTime::UNIX_EPOCH)
-                    .unwrap()
-                    .as_millis() as i64
-            }),
-            overwrite: !is_new_file || self.task.payload.force_override,
-            previous_version,
-            task_id: self.task.task_id.clone(),
-            drive_id: self.drive_id.to_string(),
-        };
+        for attempt in 0..=MAX_CONCURRENT_WRITE_RETRIES {
+            let before = capture_file_snapshot(&self.task.payload.local_path)?;
 
-        // Create uploader configuration
-        let config = UploaderConfig::default();
+            if attempt > 0 && before.size == 0 && !self.task.payload.force_override {
+                if let Some(local_file) = self.local_file.as_mut() {
+                    local_file.local_file_info.file_size = Some(before.size);
+                    local_file.local_file_info.last_modified = before.modified;
+                }
+                return if self.inventory_meta.is_none() {
+                    self.create_empty_file_or_folder().await
+                } else {
+                    self.clear_file_content().await
+                };
+            }
 
-        // Create uploader
-        let uploader = Uploader::new(self.cr_client.clone(), self.inventory.clone(), config)
-            .with_cancel_token(self.cancel_token.clone());
+            info!(
+                target: "tasks::upload",
+                task_id = %self.task.task_id,
+                local_path = %self.task.payload.local_path_display(),
+                file_size = before.size,
+                attempt = attempt,
+                "Starting file upload"
+            );
 
-        // Create in-memory progress reporter (does not persist to inventory)
-        let progress = InMemoryProgressReporter::new(
-            self.task.task_id.clone(),
-            Arc::clone(&self.progress_map),
-        );
+            let params = UploadParams {
+                local_path: self.task.payload.local_path.clone(),
+                remote_uri: uri.clone(),
+                file_size: before.size,
+                mime_type: None, // Could be detected from file extension
+                last_modified: before.modified.map(|t| {
+                    t.duration_since(SystemTime::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as i64
+                }),
+                overwrite: attempt > 0 || !is_new_file || self.task.payload.force_override,
+                previous_version: if attempt > 0 {
+                    String::new()
+                } else {
+                    initial_previous_version.clone()
+                },
+                task_id: self.task.task_id.clone(),
+                drive_id: self.drive_id.to_string(),
+            };
 
-        // Execute upload
-        uploader
-            .upload(params, progress)
-            .await
-            .context("failed to upload file")?;
+            // Create uploader configuration
+            let config = UploaderConfig::default();
 
-        // Update local file placeholder status after successful upload
-        self.finalize_upload().await?;
+            // Create uploader
+            let uploader = Uploader::new(self.cr_client.clone(), self.inventory.clone(), config)
+                .with_cancel_token(self.cancel_token.clone());
 
-        Ok(())
+            // Create in-memory progress reporter (does not persist to inventory)
+            let progress = InMemoryProgressReporter::new(
+                self.task.task_id.clone(),
+                Arc::clone(&self.progress_map),
+            );
+
+            // Execute upload
+            uploader
+                .upload(params, progress)
+                .await
+                .context("failed to upload file")?;
+
+            let after = capture_file_snapshot(&self.task.payload.local_path)?;
+            if snapshots_match(&before, &after) {
+                if let Some(local_file) = self.local_file.as_mut() {
+                    local_file.local_file_info.file_size = Some(after.size);
+                    local_file.local_file_info.last_modified = after.modified;
+                }
+                // Update local file placeholder status after successful coherent upload
+                self.finalize_upload().await?;
+                return Ok(());
+            }
+
+            warn!(
+                target: "tasks::upload",
+                task_id = %self.task.task_id,
+                local_path = %self.task.payload.local_path_display(),
+                before_size = before.size,
+                after_size = after.size,
+                attempt = attempt,
+                "Local file modified concurrently during upload; refusing to mark in-sync"
+            );
+
+            if attempt < MAX_CONCURRENT_WRITE_RETRIES {
+                tokio::select! {
+                    _ = self.cancel_token.cancelled() => {
+                        return Err(anyhow::anyhow!("Upload cancelled"));
+                    }
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {}
+                }
+            }
+        }
+
+        Err(anyhow::anyhow!(
+            "Local file changed concurrently during upload; refusing to mark in-sync"
+        ))
     }
 
     /// Finalize upload by updating local file placeholder
@@ -581,5 +636,64 @@ impl<'a> UploadTask<'a> {
             .update_sync_error_state(false)
             .context("failed to clear sync error state")?;
         Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileSnapshot {
+    size: u64,
+    modified: Option<SystemTime>,
+}
+
+fn capture_file_snapshot(path: &Path) -> Result<FileSnapshot> {
+    let meta = std::fs::metadata(path)
+        .with_context(|| format!("failed to stat local file {}", path.display()))?;
+    Ok(FileSnapshot {
+        size: meta.len(),
+        modified: meta.modified().ok(),
+    })
+}
+
+fn snapshots_match(before: &FileSnapshot, after: &FileSnapshot) -> bool {
+    before.size == after.size && before.modified == after.modified
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use tempfile::NamedTempFile;
+
+    #[test]
+    fn snapshot_matches_unchanged_file() {
+        let tmp = NamedTempFile::new().unwrap();
+        std::fs::write(tmp.path(), b"hello-snapshot").unwrap();
+        let before = capture_file_snapshot(tmp.path()).unwrap();
+        let after = capture_file_snapshot(tmp.path()).unwrap();
+        assert!(snapshots_match(&before, &after));
+    }
+
+    #[test]
+    fn snapshot_detects_size_or_mtime_change() {
+        let tmp = NamedTempFile::new().unwrap();
+        std::fs::write(tmp.path(), b"abc").unwrap();
+        let before = capture_file_snapshot(tmp.path()).unwrap();
+
+        std::fs::write(tmp.path(), b"abcdef").unwrap();
+        let resized = capture_file_snapshot(tmp.path()).unwrap();
+        assert!(!snapshots_match(&before, &resized));
+
+        let shifted = FileSnapshot {
+            size: before.size,
+            modified: before.modified.map(|t| t + Duration::from_secs(2)),
+        };
+        assert!(!snapshots_match(&before, &shifted));
+    }
+
+    #[test]
+    fn snapshot_errors_on_missing_file() {
+        let tmp = NamedTempFile::new().unwrap();
+        let missing = tmp.path().with_extension("nonexistent");
+        assert!(capture_file_snapshot(&missing).is_err());
     }
 }
