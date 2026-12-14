@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::{
     fmt::Debug,
     fs::File,
@@ -31,7 +31,8 @@ use windows::{
                 CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_PINNED,
                 FILE_ATTRIBUTE_UNPINNED, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE,
                 FILE_SHARE_READ, FIND_FIRST_EX_FLAGS, FindClose, FindExInfoBasic,
-                FindExSearchNameMatch, FindFirstFileExW, OPEN_EXISTING, WIN32_FIND_DATAW,
+                FindExSearchNameMatch, FindFirstFileExW, GetFileAttributesW,
+                INVALID_FILE_ATTRIBUTES, OPEN_EXISTING, SetFileAttributesW, WIN32_FIND_DATAW,
             },
         },
     },
@@ -1359,4 +1360,58 @@ impl TryFrom<Placeholder> for File {
             .map(|_| unsafe { File::from_raw_handle(mem::transmute(placeholder.handle.handle)) }),
         }
     }
+}
+
+/// Computes the Windows file attribute mask used to mark a plain (non-placeholder)
+/// entry under a sync root as excluded from Cloud Files API sync.
+pub fn compute_excluded_attributes(current: u32, pinned: u32, unpinned: u32) -> u32 {
+    current | pinned | unpinned
+}
+
+/// Detaches an ignored path from Cloud Files API sync so Windows Explorer stops
+/// reporting it as "Synchronisation suspended".
+/// - Existing placeholders receive `CF_PIN_STATE_EXCLUDED` via `CfSetPinState`.
+/// - Plain files/directories under the sync root receive `FILE_ATTRIBUTE_PINNED | FILE_ATTRIBUTE_UNPINNED`.
+pub fn exclude_from_sync(path: &Path) -> Result<()> {
+    let info = LocalFileInfo::from_path(path)?;
+    if !info.exists {
+        return Ok(());
+    }
+
+    let u16_path = U16CString::from_os_str(path)
+        .with_context(|| format!("invalid Windows path {}", path.display()))?;
+    let attrs = unsafe { GetFileAttributesW(PCWSTR(u16_path.as_ptr())) };
+    if attrs == INVALID_FILE_ATTRIBUTES {
+        return Err(WindowsError::from_win32().into());
+    }
+    let excluded_mask = FILE_ATTRIBUTE_PINNED.0 | FILE_ATTRIBUTE_UNPINNED.0;
+    if (attrs & excluded_mask) == excluded_mask {
+        return Ok(());
+    }
+
+    if info.is_placeholder() {
+        let mut placeholder = if info.is_directory {
+            OpenOptions::new().open(path)
+        } else {
+            OpenOptions::new().open_win32(path)
+        }
+        .with_context(|| format!("failed to open placeholder for exclusion {}", path.display()))?;
+        placeholder
+            .mark_pin(PinState::Excluded, PinOptions::default())
+            .with_context(|| format!("failed to mark placeholder excluded {}", path.display()))?;
+        return Ok(());
+    }
+
+    let new_attrs =
+        compute_excluded_attributes(attrs, FILE_ATTRIBUTE_PINNED.0, FILE_ATTRIBUTE_UNPINNED.0);
+    if new_attrs != attrs {
+        unsafe {
+            SetFileAttributesW(
+                PCWSTR(u16_path.as_ptr()),
+                FILE_FLAGS_AND_ATTRIBUTES(new_attrs),
+            )
+        }
+        .with_context(|| format!("failed to set excluded attributes on {}", path.display()))?;
+    }
+    Ok(())
 }

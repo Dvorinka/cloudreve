@@ -1,10 +1,10 @@
 use crate::{
     cfapi::{
         filter::ticket,
-        placeholder::{LocalFileInfo, OpenOptions, PinState},
+        placeholder::{LocalFileInfo, OpenOptions, PinState, exclude_from_sync},
     },
     drive::{
-        ignore,
+        ignore::{self, IgnoreMatcher},
         mounts::Mount,
         placeholder::CrPlaceholder,
         sync::{GroupedFsEvents, SyncMode, local_snapshot_differs},
@@ -37,7 +37,7 @@ use notify_debouncer_full::notify::{
     event::{CreateKind, ModifyKind, RemoveKind, RenameMode},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet, VecDeque},
     ops::Range,
     path::{Path, PathBuf},
     time::Duration,
@@ -611,6 +611,12 @@ impl Mount {
 
         if destination_ignored {
             tracing::debug!(target: "drive::commands", source = %source.display(), destination = %destination.display(), "Ignoring rename to ignored destination");
+            self.handle_ignored_path(&destination).await;
+            if !source_ignored {
+                if let Some(source_str) = source.to_str() {
+                    let _ = self.inventory.batch_delete_by_path(vec![source_str]);
+                }
+            }
             return Ok(());
         }
 
@@ -918,6 +924,7 @@ impl Mount {
             // Filter out events that are ignored. For two-path renames, keep the
             // event when either endpoint is tracked so an atomic save from an
             // ignored temp file onto a tracked destination still reconciles.
+            let mut ignored_paths: Vec<PathBuf> = Vec::new();
             let matcher = self.ignore_matcher.read().await;
             let filtered_events: Vec<Event> = filtered_events
                 .into_iter()
@@ -939,11 +946,24 @@ impl Mount {
                             path = %first_path.display(),
                             "Ignoring event for path matching ignore pattern"
                         );
+                        match &event_kind {
+                            EventKind::Modify(ModifyKind::Name(RenameMode::Both))
+                                if event.paths.len() >= 2 =>
+                            {
+                                ignored_paths.push(first_path.clone());
+                                ignored_paths.push(event.paths[1].clone());
+                            }
+                            _ => ignored_paths.push(first_path.clone()),
+                        }
                     }
                     !is_ignored
                 })
                 .collect();
             drop(matcher);
+
+            for ignored_path in ignored_paths {
+                self.handle_ignored_path(&ignored_path).await;
+            }
 
             if filtered_events.is_empty() {
                 continue;
@@ -1273,6 +1293,21 @@ impl Mount {
                 continue;
             }
 
+            let meta = match path.to_str() {
+                Some(path_str) => self.inventory.query_by_path(path_str).ok().flatten(),
+                None => None,
+            };
+            let snapshot_differs = meta
+                .as_ref()
+                .is_some_and(|m| local_snapshot_differs(m, &placeholder_info));
+            // in_sync() is always false off Windows, so a matching recorded
+            // snapshot is the authoritative "no local change" signal there —
+            // it keeps engine writes (downloads, FUSE hydration) from
+            // boomeranging back as uploads.
+            let snapshot_matches = meta.as_ref().is_some_and(|m| {
+                m.local_updated_at.is_some() && m.local_size.is_some()
+            }) && !snapshot_differs;
+
             // For pinned file but not on disk, hydrate it
             let pin_state = placeholder_info.pinned();
             if pin_state == PinState::Pinned && placeholder_info.partial_on_disk() {
@@ -1291,7 +1326,13 @@ impl Mount {
                 tracing::trace!(target: "drive::commands", path = %path.display(), "Hydration complete");
                 _ = notify_shell_change(&path, SHCNE_ATTRIBUTES);
                 continue;
-            } else if pin_state == PinState::Unpinned {
+            } else if pin_state == PinState::Unpinned
+                && should_dehydrate_unpinned(
+                    placeholder_info.is_placeholder(),
+                    placeholder_info.in_sync(),
+                    snapshot_differs,
+                )
+            {
                 tracing::debug!(target: "drive::commands", path = %path.display(), "Dehydrate unpinned file");
 
                 let mut placeholder = match OpenOptions::new()
@@ -1314,6 +1355,7 @@ impl Mount {
                     Ok(_) => {
                         tracing::trace!(target: "drive::commands", path = %path.display(), "Dehydration complete");
                         _ = notify_shell_change(&path, SHCNE_ATTRIBUTES);
+                        continue;
                     }
                     Err(e) => {
                         tracing::error!(
@@ -1324,28 +1366,12 @@ impl Mount {
                         );
                     }
                 }
-                continue;
             }
 
             // General modification, queue an upload task if not exist.
             // Also queue when the recorded local snapshot no longer matches
             // the on-disk state even though the IN_SYNC flag looks set - the
             // flag may be stale after a race with a metadata refresh.
-            let meta = match path.to_str() {
-                Some(path_str) => self.inventory.query_by_path(path_str).ok().flatten(),
-                None => None,
-            };
-            let snapshot_differs = meta
-                .as_ref()
-                .is_some_and(|m| local_snapshot_differs(m, &placeholder_info));
-            // in_sync() is always false off Windows, so a matching recorded
-            // snapshot is the authoritative "no local change" signal there —
-            // it keeps engine writes (downloads, FUSE hydration) from
-            // boomeranging back as uploads.
-            let snapshot_matches = meta.as_ref().is_some_and(|m| {
-                m.local_updated_at.is_some() && m.local_size.is_some()
-            }) && !snapshot_differs;
-
             if snapshot_differs || (!placeholder_info.in_sync() && !snapshot_matches) {
                 tracing::debug!(target: "drive::commands", path = %path.display(), "Queuing upload task for modified file");
                 let payload = TaskPayload::upload(path.clone());
@@ -1442,6 +1468,31 @@ impl Mount {
         }
     }
 
+    async fn handle_ignored_path(&self, path: &Path) {
+        if std::fs::symlink_metadata(path).is_ok() {
+            if let Err(err) = exclude_from_sync(path) {
+                tracing::warn!(
+                    target: "drive::commands",
+                    path = %path.display(),
+                    error = %err,
+                    "Failed to exclude ignored path from sync"
+                );
+            } else {
+                _ = notify_shell_change(&path.to_path_buf(), SHCNE_ATTRIBUTES);
+            }
+        }
+        if let Some(path_str) = path.to_str() {
+            if let Err(err) = self.inventory.batch_delete_by_path(vec![path_str]) {
+                tracing::warn!(
+                    target: "drive::commands",
+                    path = %path.display(),
+                    error = %err,
+                    "Failed to clear stale inventory entry for ignored path"
+                );
+            }
+        }
+    }
+
     async fn process_fs_create_events(
         &self,
         path_uri_mappings: HashMap<String, PathBuf>,
@@ -1455,27 +1506,44 @@ impl Mount {
             "Processing filesystem create events"
         );
 
-        for (_remote_uri, path) in path_uri_mappings {
-            if matches!(
-                std::fs::symlink_metadata(&path),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound
-            ) {
-                continue;
+        let expanded_paths = {
+            let matcher = self.ignore_matcher.read().await;
+            let mut seen = HashSet::new();
+            let mut ordered = Vec::new();
+            // Sort root paths deterministically (shorter/parent paths first)
+            let mut roots: Vec<PathBuf> = path_uri_mappings.into_values().collect();
+            roots.sort();
+            for root in roots {
+                for p in collect_create_upload_paths(&root, &matcher) {
+                    if seen.insert(p.clone()) {
+                        ordered.push(p);
+                    }
+                }
             }
+            ordered
+        };
+
+        for path in expanded_paths {
+            let meta = match std::fs::symlink_metadata(&path) {
+                Ok(m) => m,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => continue,
+            };
 
             // Skip creates produced by engine IO (downloads, FUSE hydration
             // moves a file in): an inventory snapshot matching the on-disk
             // state means the content is already the synced version.
-            let already_synced = path
-                .to_str()
-                .and_then(|p| self.inventory.query_by_path(p).ok().flatten())
-                .filter(|meta| meta.local_updated_at.is_some() && meta.local_size.is_some())
-                .and_then(|meta| {
-                    LocalFileInfo::from_path(path.as_path())
-                        .ok()
-                        .map(|info| !local_snapshot_differs(&meta, &info))
-                })
-                .unwrap_or(false);
+            let already_synced = !meta.is_dir()
+                && path
+                    .to_str()
+                    .and_then(|p| self.inventory.query_by_path(p).ok().flatten())
+                    .filter(|meta| meta.local_updated_at.is_some() && meta.local_size.is_some())
+                    .and_then(|meta| {
+                        LocalFileInfo::from_path(path.as_path())
+                            .ok()
+                            .map(|info| !local_snapshot_differs(&meta, &info))
+                    })
+                    .unwrap_or(false);
             if already_synced {
                 continue;
             }
@@ -1778,6 +1846,58 @@ impl Mount {
 
         Ok(())
     }
+}
+
+fn should_dehydrate_unpinned(is_placeholder: bool, in_sync: bool, snapshot_differs: bool) -> bool {
+    is_placeholder && in_sync && !snapshot_differs
+}
+
+fn collect_create_upload_paths(root: &Path, matcher: &IgnoreMatcher) -> Vec<PathBuf> {
+    let Ok(root_meta) = std::fs::symlink_metadata(root) else {
+        return Vec::new();
+    };
+    if root_meta.file_type().is_symlink() || matcher.is_match(root) {
+        return Vec::new();
+    }
+
+    let mut result = vec![root.to_path_buf()];
+    if !root_meta.is_dir() {
+        return result;
+    }
+
+    let mut queue = VecDeque::new();
+    queue.push_back(root.to_path_buf());
+
+    while let Some(dir) = queue.pop_front() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut dirs = Vec::new();
+        let mut files = Vec::new();
+        for entry in entries.flatten() {
+            let entry_path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&entry_path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || matcher.is_match(&entry_path) {
+                continue;
+            }
+            if meta.is_dir() {
+                dirs.push(entry_path);
+            } else {
+                files.push(entry_path);
+            }
+        }
+        dirs.sort();
+        files.sort();
+        for d in dirs {
+            result.push(d.clone());
+            queue.push_back(d);
+        }
+        result.extend(files);
+    }
+
+    result
 }
 
 #[cfg(test)]
@@ -2287,6 +2407,10 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let (url, state, server) = spawn_mock_server(false).await;
         let (mount, _drive_uuid, sync_path) = create_mount_with_server(&temp_dir, url).await;
+        mount
+            .update_ignore_patterns(vec!["*.tmp".to_string()])
+            .await
+            .unwrap();
 
         let source_path = sync_path.join("untracked-tmp.txt");
         let target_path = sync_path.join("target.txt");
@@ -2299,6 +2423,186 @@ mod tests {
             recorded.is_empty(),
             "untracked source should not invoke remote rename, got: {:?}",
             recorded
+        );
+
+        mount.shutdown().await;
+        server.abort();
+    }
+
+    #[test]
+    fn should_dehydrate_unpinned_cases() {
+        assert!(should_dehydrate_unpinned(true, true, false));
+        assert!(!should_dehydrate_unpinned(true, true, true));
+        assert!(!should_dehydrate_unpinned(true, false, false));
+        assert!(!should_dehydrate_unpinned(false, true, false));
+        assert!(!should_dehydrate_unpinned(false, false, true));
+    }
+
+    #[test]
+    fn compute_excluded_attributes_sets_both_pin_bits() {
+        use crate::cfapi::placeholder::compute_excluded_attributes;
+        let archive = 0x20;
+        let dir = 0x10;
+        let pinned = 0x0008_0000;
+        let unpinned = 0x0010_0000;
+        assert_eq!(
+            compute_excluded_attributes(archive, pinned, unpinned),
+            0x0018_0020
+        );
+        assert_eq!(
+            compute_excluded_attributes(dir, pinned, unpinned),
+            0x0018_0010
+        );
+    }
+
+    #[tokio::test]
+    async fn populated_dir_create_enqueues_parent_and_children_in_order() {
+        let temp_dir = TempDir::new().unwrap();
+        let (url, _state, server) = spawn_mock_server(false).await;
+        let (mount, _drive_uuid, sync_path) = create_mount_with_server(&temp_dir, url).await;
+        mount
+            .update_ignore_patterns(vec!["*.tmp".to_string()])
+            .await
+            .unwrap();
+
+        let dir_path = sync_path.join("moved_in");
+        let sub_dir = dir_path.join("nested");
+        let file_a = dir_path.join("alpha.txt");
+        let file_b = sub_dir.join("beta.txt");
+        let ignored_tmp = dir_path.join("scratch.tmp");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        std::fs::write(&file_a, b"alpha").unwrap();
+        std::fs::write(&file_b, b"beta").unwrap();
+        std::fs::write(&ignored_tmp, b"temp").unwrap();
+
+        let mut events: GroupedFsEvents = HashMap::new();
+        events.insert(
+            EventKind::Create(CreateKind::Folder),
+            vec![Event::new(EventKind::Create(CreateKind::Folder)).add_path(dir_path.clone())],
+        );
+
+        mount.process_fs_events(events).await.unwrap();
+
+        let tasks = mount.inventory.list_tasks(Some(&mount.id), None).unwrap();
+        let upload_paths: Vec<PathBuf> = tasks
+            .iter()
+            .filter(|t| t.task_type == "upload" && t.status != TaskStatus::Cancelled)
+            .map(|t| PathBuf::from(&t.local_path))
+            .collect();
+
+        assert!(upload_paths.contains(&dir_path));
+        assert!(upload_paths.contains(&sub_dir));
+        assert!(upload_paths.contains(&file_a));
+        assert!(upload_paths.contains(&file_b));
+        assert!(!upload_paths.contains(&ignored_tmp));
+
+        let pos_dir = upload_paths.iter().position(|p| p == &dir_path).unwrap();
+        let pos_sub = upload_paths.iter().position(|p| p == &sub_dir).unwrap();
+        let pos_a = upload_paths.iter().position(|p| p == &file_a).unwrap();
+        let pos_b = upload_paths.iter().position(|p| p == &file_b).unwrap();
+        assert!(pos_dir < pos_sub);
+        assert!(pos_dir < pos_a);
+        assert!(pos_sub < pos_b);
+
+        mount.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn rename_to_ignored_destination_drops_stale_inventory_and_keeps_local_file() {
+        let temp_dir = TempDir::new().unwrap();
+        let (url, state, server) = spawn_mock_server(false).await;
+        let (mount, drive_uuid, sync_path) = create_mount_with_server(&temp_dir, url).await;
+        mount
+            .update_ignore_patterns(vec!["*.tmp".to_string()])
+            .await
+            .unwrap();
+
+        let tracked_path = sync_path.join("doc.txt");
+        let ignored_dest = sync_path.join("doc.tmp");
+        std::fs::write(&ignored_dest, b"keep-local-bytes").unwrap();
+        mount
+            .inventory
+            .insert(
+                &MetadataEntry::new(drive_uuid, tracked_path.to_str().unwrap(), false)
+                    .with_etag("v1"),
+            )
+            .unwrap();
+        mount
+            .inventory
+            .insert(
+                &MetadataEntry::new(drive_uuid, ignored_dest.to_str().unwrap(), false)
+                    .with_etag("stale"),
+            )
+            .unwrap();
+
+        mount
+            .rename_completed(tracked_path.clone(), ignored_dest.clone())
+            .await
+            .unwrap();
+
+        assert!(ignored_dest.exists());
+        assert!(
+            mount
+                .inventory
+                .query_by_path(tracked_path.to_str().unwrap())
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            mount
+                .inventory
+                .query_by_path(ignored_dest.to_str().unwrap())
+                .unwrap()
+                .is_none()
+        );
+        assert!(state.requests.lock().unwrap().is_empty());
+
+        mount.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn process_fs_events_ignored_create_drops_stale_inventory_and_keeps_local_file() {
+        let temp_dir = TempDir::new().unwrap();
+        let (url, _state, server) = spawn_mock_server(false).await;
+        let (mount, drive_uuid, sync_path) = create_mount_with_server(&temp_dir, url).await;
+        mount
+            .update_ignore_patterns(vec!["*.tmp".to_string()])
+            .await
+            .unwrap();
+
+        let ignored_file = sync_path.join("draft.tmp");
+        std::fs::write(&ignored_file, b"draft-bytes").unwrap();
+        mount
+            .inventory
+            .insert(
+                &MetadataEntry::new(drive_uuid, ignored_file.to_str().unwrap(), false)
+                    .with_etag("stale"),
+            )
+            .unwrap();
+
+        let mut events: GroupedFsEvents = HashMap::new();
+        events.insert(
+            EventKind::Create(CreateKind::File),
+            vec![Event::new(EventKind::Create(CreateKind::File)).add_path(ignored_file.clone())],
+        );
+
+        mount.process_fs_events(events).await.unwrap();
+
+        assert!(ignored_file.exists());
+        assert!(
+            mount
+                .inventory
+                .query_by_path(ignored_file.to_str().unwrap())
+                .unwrap()
+                .is_none()
+        );
+        let tasks = mount.inventory.list_tasks(Some(&mount.id), None).unwrap();
+        assert!(
+            !tasks
+                .iter()
+                .any(|t| t.local_path == ignored_file.to_string_lossy() && t.task_type == "upload")
         );
 
         mount.shutdown().await;

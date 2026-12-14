@@ -232,6 +232,7 @@ pub mod placeholder {
         Unspecified,
         Pinned,
         Unpinned,
+        Excluded,
     }
 
     #[derive(Debug, Clone)]
@@ -395,5 +396,13 @@ pub mod placeholder {
         pub fn dehydrate<R: RangeBounds<u64>>(&mut self, _range: R) -> Result<()> {
             Ok(())
         }
+    }
+
+    pub fn compute_excluded_attributes(current: u32, pinned: u32, unpinned: u32) -> u32 {
+        current | pinned | unpinned
+    }
+
+    pub fn exclude_from_sync(_path: &Path) -> Result<()> {
+        Ok(())
     }
 }
