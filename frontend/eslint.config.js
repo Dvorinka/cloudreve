@@ -1,4 +1,5 @@
 import pluginReact from "eslint-plugin-react";
+import pluginReactHooks from "eslint-plugin-react-hooks";
 import { defineConfig } from "eslint/config";
 import globals from "globals";
 import tseslint from "typescript-eslint";
@@ -23,6 +24,18 @@ export default defineConfig([
     files: ["**/*.{ts,tsx,mts,cts}"],
     rules: {
       "react/prop-types": "off",
+    },
+  },
+  {
+    // Rules of Hooks only: conditional/early-return hooks crash at runtime
+    // with React #310 on cold loads. exhaustive-deps stays off — the
+    // codebase has many intentional dep choices that would flood warnings.
+    files: ["**/*.{ts,tsx,mts,cts}"],
+    plugins: {
+      "react-hooks": pluginReactHooks,
+    },
+    rules: {
+      "react-hooks/rules-of-hooks": "error",
     },
   },
   {

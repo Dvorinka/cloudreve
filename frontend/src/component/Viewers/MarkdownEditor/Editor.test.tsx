@@ -1,7 +1,7 @@
 import { EditorView as CodeMirror } from "@codemirror/view";
 import type { Crepe } from "@milkdown/crepe";
 import { EditorStatus, editorViewCtx } from "@milkdown/kit/core";
-import React, { createRef, StrictMode, useState } from "react";
+import { createRef, StrictMode, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { act } from "react-dom/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";

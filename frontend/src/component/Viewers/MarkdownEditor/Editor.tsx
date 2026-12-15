@@ -7,7 +7,7 @@ import { EditorStatus, editorViewCtx } from "@milkdown/kit/core";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { replaceAll } from "@milkdown/kit/utils";
 import { Alert, Box, LinearProgress, ToggleButton, ToggleButtonGroup, Tooltip, alpha, useTheme } from "@mui/material";
-import React, { forwardRef, lazy, Suspense, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { forwardRef, lazy, Suspense, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { createMarkdownEngine } from "./milkdown.ts";
 import "./editor.css";

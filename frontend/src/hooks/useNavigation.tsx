@@ -19,17 +19,18 @@ const useNavigation = (index: number, initialPath?: string) => {
   const query = useQuery();
   const path = useAppSelector((s) => s.fileManager[index].path);
 
-  // Update path in redux when path in query changes
-  if (index === FileManagerIndex.main) {
-    useEffect(() => {
+  // Update path in redux when path in query changes. Single unconditional
+  // effect: branching on `index` between two calls would violate the rules
+  // of hooks if the same mount ever changed index (React #310).
+  useEffect(() => {
+    if (index === FileManagerIndex.main) {
       const path = query.get(pathQueryKey) ? (query.get(pathQueryKey) as string) : defaultPath;
       dispatch(setTargetPath(index, path));
-    }, [query]);
-  } else {
-    useEffect(() => {
+    } else {
       dispatch(setTargetPath(index, initialPath ?? defaultPath));
-    }, []);
-  }
+    }
+    // Selector instances intentionally sync only on mount.
+  }, index === FileManagerIndex.main ? [query] : []);
 
   // When path state changed, dispatch to load file list
   useEffect(() => {

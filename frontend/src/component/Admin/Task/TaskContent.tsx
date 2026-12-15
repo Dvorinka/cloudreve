@@ -46,15 +46,6 @@ export const processTaskContent = (summary: TaskSummary, userHashId: string): Ta
 export const TaskContent = memo(({ task, openEntity, openFile }: TaskContentProps) => {
   const { t } = useTranslation("dashboard");
 
-  if (userTaskTypes.includes(task.type ?? "")) {
-    const processedSummary = processTaskContent({ ...task.summary } as TaskSummary, task?.user_hash_id ?? "");
-    return (
-      <Typography variant="body2">
-        <TaskSummaryTitle type={task.type?.toString() ?? ""} summary={processedSummary} isInDashboard />
-      </Typography>
-    );
-  }
-
   const entityLinkClick = useCallback(
     (entityID: number) => (e: React.MouseEvent<HTMLAnchorElement>) => {
       e.preventDefault();
@@ -152,6 +143,17 @@ export const TaskContent = memo(({ task, openEntity, openFile }: TaskContentProp
         return "";
     }
   }, [task, t]);
+
+  // After all hooks: returning before them crashed with React #310 when a
+  // row's task type switched between user tasks and the rest.
+  if (userTaskTypes.includes(task.type ?? "")) {
+    const processedSummary = processTaskContent({ ...task.summary } as TaskSummary, task?.user_hash_id ?? "");
+    return (
+      <Typography variant="body2">
+        <TaskSummaryTitle type={task.type?.toString() ?? ""} summary={processedSummary} isInDashboard />
+      </Typography>
+    );
+  }
 
   return <Typography variant="body2">{content}</Typography>;
 });

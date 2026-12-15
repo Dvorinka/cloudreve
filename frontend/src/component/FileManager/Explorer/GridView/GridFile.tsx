@@ -18,7 +18,7 @@ import React, { memo, useCallback, useContext, useEffect, useMemo, useState } fr
 import { useInView } from "react-intersection-observer";
 import { TransitionGroup } from "react-transition-group";
 import { FileType, Metadata } from "../../../../api/explorer.ts";
-import { bindDelayedHover } from "../../../../hooks/delayedHover.tsx";
+import { useDelayedHover } from "../../../../hooks/delayedHover.tsx";
 import { useAppDispatch, useAppSelector } from "../../../../redux/hooks.ts";
 import { fileClicked, fileDoubleClicked, loadFileThumb, openFileContextMenu } from "../../../../redux/thunks/file.ts";
 import { fileHovered, navigateReconcile } from "../../../../redux/thunks/filemanager.ts";
@@ -349,7 +349,7 @@ const GridFile = memo((props: FileBlockProps) => {
     tryLoadThumbSrc();
   }, [inView]);
 
-  const hoverProps = bindDelayedHover(popupState, 800);
+  const hoverProps = useDelayedHover(popupState, 800);
   const { open: thumbPopoverOpen, ...rest } = bindPopover(popupState);
 
   const stopPop = useCallback((e: React.MouseEvent<HTMLElement>) => {
