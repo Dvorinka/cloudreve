@@ -56,16 +56,25 @@ export function setRef<T>(val: T, ...refs: MutableRefList<T>): void {
   });
 }
 
+// Copy/share feedback anchors top-center instead of the global
+// bottom-left: these actions almost always fire from inside a centered
+// dialog (share link, direct links, 2FA codes), where a bottom toast
+// covers the dialog's action buttons — visibly so in the narrow
+// desktop app window.
+const topCenterAnchor = { vertical: "top", horizontal: "center" } as const;
+
 export const copyToClipboard = (text: string) => {
   if (navigator.clipboard) {
     navigator.clipboard.writeText(text);
     enqueueSnackbar(i18next.t("setting.copied"), {
       action: DefaultCloseAction,
+      anchorOrigin: topCenterAnchor,
     });
   } else {
     enqueueSnackbar(i18next.t("setting.pleaseManuallyCopy"), {
       variant: "warning",
       action: DefaultCloseAction,
+      anchorOrigin: topCenterAnchor,
     });
   }
 };
@@ -80,6 +89,7 @@ export const sendLink = (name: string, url: string) => {
     enqueueSnackbar(i18next.t("setting.browserNotSupported"), {
       variant: "warning",
       action: DefaultCloseAction,
+      anchorOrigin: topCenterAnchor,
     });
   }
 };
