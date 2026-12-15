@@ -25,7 +25,7 @@ import Highlighter from "react-highlight-words";
 import { useTranslation } from "react-i18next";
 import { TransitionGroup } from "react-transition-group";
 import { CustomProps, FileType, Metadata } from "../../../../api/explorer.ts";
-import { bindDelayedHover } from "../../../../hooks/delayedHover.tsx";
+import { useDelayedHover } from "../../../../hooks/delayedHover.tsx";
 import { useAppDispatch, useAppSelector } from "../../../../redux/hooks.ts";
 import { loadFileThumb, patchCustomProp } from "../../../../redux/thunks/file.ts";
 import AutoHeight from "../../../Common/AutoHeight.tsx";
@@ -201,7 +201,7 @@ const FileNameCell = memo((props: CellProps) => {
     popupId: "thumbPreview" + file.id,
   });
 
-  const hoverState = bindDelayedHover(popupState, 800);
+  const hoverState = useDelayedHover(popupState, 800);
 
   const nameNode = isEditing ? (
     <InputBase

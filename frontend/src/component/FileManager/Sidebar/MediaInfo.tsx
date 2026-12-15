@@ -298,10 +298,11 @@ export const getCountry = (target: FileResponse): MediaMetaElements | undefined 
 };
 
 const MediaInfo = ({ target }: MediaInfoProps) => {
-  if (!target.metadata) {
-    return undefined;
-  }
-
+  // Hooks must run unconditionally: `target` changes as the selection
+  // changes, and an early return here crashed with React #310 when a
+  // file without metadata was replaced by one with metadata (or back).
+  // The metadata getters are null-safe, and `showMediaInfo` below hides
+  // the whole panel when there is nothing to show.
   const { t } = useTranslation();
 
   const exifContents = useMemo(() => {

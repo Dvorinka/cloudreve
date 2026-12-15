@@ -2,7 +2,7 @@ import { bindHover } from "material-ui-popup-state";
 import { useCallback, useRef } from "react";
 import { PopupState } from "material-ui-popup-state/hooks";
 
-export function bindDelayedHover(popupState: PopupState, delayMs = 200) {
+export function useDelayedHover(popupState: PopupState, delayMs = 200) {
   const { onTouchStart, onMouseOver, onMouseLeave, ...hoverAriaProps } = bindHover(popupState);
 
   const timeout = useRef<NodeJS.Timeout | null>(null);

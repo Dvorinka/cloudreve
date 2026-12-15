@@ -37,17 +37,18 @@ const RightIcon = styled(ChevronRight)(({ theme }) => ({
 type pathElements = BreadcrumbButtonProps
 
 const useBreadcrumb = (targetPath?: string) => {
-  if (targetPath) {
-    const uri = new CrUri(targetPath);
-    const elements = uri.elements();
-    return [targetPath, elements, uri.base(true)] as const;
-  }
-
+  // Hooks first, unconditionally — returning early for `targetPath`
+  // skipped them, which crashes with React #310 if the prop ever flips.
   const index = useContext(FmIndexContext);
 
   const base = useAppSelector((s) => s.fileManager[index].path_root_with_category);
   const path = useAppSelector((s) => s.fileManager[index].path);
   const elements = useAppSelector((s) => s.fileManager[index].path_elements);
+
+  if (targetPath) {
+    const uri = new CrUri(targetPath);
+    return [targetPath, uri.elements(), uri.base(true)] as const;
+  }
 
   return [path, elements, base] as const;
 };

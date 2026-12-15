@@ -17,7 +17,7 @@ import React, { forwardRef, useCallback, useContext, useEffect, useMemo, useStat
 import { Trans, useTranslation } from "react-i18next";
 import { Link as RouterLink } from "react-router";
 import { FileResponse, Share } from "../../../api/explorer.ts";
-import { bindDelayedHover } from "../../../hooks/delayedHover.tsx";
+import { useDelayedHover } from "../../../hooks/delayedHover.tsx";
 import { useAppDispatch, useAppSelector } from "../../../redux/hooks.ts";
 import { downloadSingleFile } from "../../../redux/thunks/download.ts";
 import { createShareShortcut, openFileContextMenu } from "../../../redux/thunks/file.ts";
@@ -70,7 +70,7 @@ const FileList = ({ file }: { file: FileResponse }) => {
     popupId: "thumbPreview" + file.id,
   });
 
-  const hoverState = bindDelayedHover(popupState, 800);
+  const hoverState = useDelayedHover(popupState, 800);
   const stopPropagation = useCallback((e: React.MouseEvent<HTMLElement>) => e.stopPropagation(), []);
 
   return (
