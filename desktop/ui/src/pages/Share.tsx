@@ -1049,7 +1049,7 @@ export default function Share() {
         autoHideDuration={2000}
         onClose={() => setCopied(false)}
         message={t("share.copied")}
-        anchorOrigin={{ vertical: "bottom", horizontal: "center" }}
+        anchorOrigin={{ vertical: "top", horizontal: "center" }}
       />
     </Box>
   );
