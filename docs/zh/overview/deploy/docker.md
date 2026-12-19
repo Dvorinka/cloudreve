@@ -6,56 +6,33 @@
 
 ## 获取镜像 {#get-image}
 
-:::tabs
-== 社区版
-
-你可以在 [cloudreve/cloudreve](https://hub.docker.com/r/cloudreve/cloudreve) 仓库页面找到所有可用的标签。
-
-== Pro 版
-
-在 [Pro 授权管理面板](https://cloudreve.org/login) 点击 `获取 Docker 镜像` 按钮， 列出当前可用的镜像，并生成一份用于登录 Pro 版本私有镜像仓库的账号，然后使用 `docker login` 命令登录。
+本 Fork 将镜像发布到 GitHub Container Registry：
 
 ```bash
-docker login -u 获取到的用户名 -p 获取到的密码 release.cloudreve.org
+docker pull ghcr.io/dvorinka/cloudreve:latest
 ```
 
-> [!NOTE]
-> 你获取到的容器仓库凭证并非永久有效，如果后续更新拉取镜像时出现凭证过期的情况，请重新获取并登录。
+可用标签：
 
-:::
+| 标签 | 说明 |
+| --- | --- |
+| `latest` | 最新发行版；包含 aria2、LibreOffice、ffmpeg 及字体/媒体工具 |
+| `slim` | 移除 aria2、LibreOffice、ffmpeg 及字体/媒体工具（更小的镜像） |
+| `v4.x.x` | 固定的发行版标签，用于可复现性 |
 
 ## 启动 {#start}
 
-:::tabs
-== 社区版
-
 ```bash
 docker run -d --name cloudreve \
     -p 5212:5212 \
     -p 6888:6888 \
     -p 6888:6888/udp \
     -v ~/cloudreve/data:/cloudreve/data \
-    cloudreve/cloudreve:latest
+    ghcr.io/dvorinka/cloudreve:latest
 ```
-
-== Pro 版
-
-在 [Pro 授权管理面板](https://cloudreve.org/login) 点击`获取授权密钥`按钮，在启动镜像时通过环境变量传入。
-
-```bash
-docker run -d --name cloudreve \
-    -p 5212:5212 \
-    -p 6888:6888 \
-    -p 6888:6888/udp \
-    -v ~/cloudreve/data:/cloudreve/data \
-    -e CR_LICENSE_KEY=你的授权密钥 \
-    release.cloudreve.org/cloudreve/pro:latest
-```
-
-:::
 
 ::: tip
-上述命令额外暴露了 `6888` 端口，用于给 Aria2 离线下载使用。
+上面的命令还会暴露 `6888` 端口，用于 Aria2 离线下载（`slim` 镜像中不包含）。
 :::
 
 ### 容器 Volume {#container-volume}
@@ -83,7 +60,7 @@ docker run -d --name cloudreve \
     -e CR_CONF_Database.User=cloudreve \
     -e CR_CONF_Database.Password=cloudreve \
     -e CR_CONF_Database.Name=cloudreve \
-    .....
+    ghcr.io/dvorinka/cloudreve:latest
 ```
 
 其中可用的配置变量为：
@@ -155,7 +132,7 @@ docker run -d --name cloudreve \
     -e CR_CONF_Redis.Server=127.0.0.1:6379 \
     -e CR_CONF_Redis.Password=your_redis_password \
     -e CR_CONF_Redis.DB=0 \
-    cloudreve/cloudreve:latest
+    ghcr.io/dvorinka/cloudreve:latest
 ```
 
 其中可用的配置变量为：

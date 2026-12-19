@@ -7,9 +7,12 @@ docker stop cloudreve
 # 删除当前运行的容器
 docker rm cloudreve
 
+# 拉取最新镜像
+docker pull ghcr.io/dvorinka/cloudreve:latest
+
 # 使用新的镜像创建一个新的容器，并挂载相同的 Volume
-docker run -d --name cloudreve -p 5212:5212 \
+docker run -d --name cloudreve --restart unless-stopped \
+    -p 5212:5212 \
     -v ~/cloudreve/data:/cloudreve/data \ # 确保与上次启动时相同
-    # 其他配置参数，与上次启动相同
-    cloudreve/cloudreve:latest
+    ghcr.io/dvorinka/cloudreve:latest
 ```

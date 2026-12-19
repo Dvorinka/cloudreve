@@ -91,7 +91,7 @@ docker run -d --name cloudreve \
   docker run -d --name cloudreve \
   -v /var/www/cloudreve/download/temp:/var/www/cloudreve/data/temp \
   -p 5212:5212 \
-  cloudreve/cloudreve:latest
+  ghcr.io/dvorinka/cloudreve:latest
   ```
 
 - 如果下载器在容器运行，Cloudreve 在宿主机运行，请将宿主机下载器的 `/cloudreve/data` 目录挂载到宿主机同一路径的 `/cloudreve/data` 目录下；或者在节点下载器配置中指定其他目录，比如 `/var/www/cloudreve/download/temp`，然后将此目录挂载到宿主机相同路径，比如：

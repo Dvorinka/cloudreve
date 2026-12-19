@@ -1,11 +1,12 @@
 #!/bin/sh
 # migrate.sh — switch an existing upstream Cloudreve docker-compose deployment
-# to this fork. All data (volumes, database, env config) is preserved; only the
-# container image changes. Migration only — no CLI or binaries are installed.
+# to this fork. Migration only — no CLI or binaries are installed.
 #
 #   sh migrate.sh                # auto-detects the compose dir
 #   sh migrate.sh /path/to/compose/dir   # explicit directory override
 #
+# All data (volumes, database, env config) is preserved; only the container
+# image changes. Schema migrations run automatically on first boot.
 set -eu
 
 IMAGE="ghcr.io/dvorinka/cloudreve:latest"

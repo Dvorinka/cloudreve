@@ -1,10 +1,8 @@
 ```bash
-# 关闭当前运行的容器
-docker compose down
+# 选项 A：运行 migrate.sh（可安全重复执行；备份 compose 文件、替换镜像、重启）
+curl -sSL https://raw.githubusercontent.com/Dvorinka/cloudreve/master/migrate.sh | sh
 
-# 更新 Cloudreve 镜像
+# 选项 B：纯 Compose
 docker compose pull
-
-# 启动新的容器
 docker compose up -d
 ```

@@ -7,9 +7,12 @@ docker stop cloudreve
 # Remove the currently running container
 docker rm cloudreve
 
+# Pull the newest image
+docker pull ghcr.io/dvorinka/cloudreve:latest
+
 # Create a new container with the new image and mount the same Volume
-docker run -d --name cloudreve -p 5212:5212 \
+docker run -d --name cloudreve --restart unless-stopped \
+    -p 5212:5212 \
     -v ~/cloudreve/data:/cloudreve/data \ # Make sure this is the same as the previous startup
-    # Other configuration parameters, the same as the previous startup
-    cloudreve/cloudreve:latest
+    ghcr.io/dvorinka/cloudreve:latest
 ```

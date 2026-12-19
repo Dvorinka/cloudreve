@@ -1,10 +1,8 @@
 ```bash
-# Shut down the currently running containers
-docker compose down
+# Option A: run migrate.sh (safe to re-run; backs up compose file, swaps image, restarts)
+curl -sSL https://raw.githubusercontent.com/Dvorinka/cloudreve/master/migrate.sh | sh
 
-# Update the Cloudreve image
+# Option B: plain compose
 docker compose pull
-
-# Start new containers
 docker compose up -d
 ```

@@ -61,6 +61,8 @@ else
   die "Docker Compose is not available. Install the compose plugin, then re-run."
 fi
 
+say "Using $COMPOSE"
+
 # --- Write / adapt compose file ---
 if [ ! -f "$COMPOSE_FILE" ]; then
   cat > "$COMPOSE_FILE" <<'EOF'
@@ -126,12 +128,12 @@ $COMPOSE up -d
 
 say "Cloudreve is starting at http://localhost:5212"
 
-# --- Install CLI ---
+# --- Install CLI (best-effort; never fail the whole install for it) ---
 say "Installing Cloudreve CLI (cr / cloudreve-cli)..."
 if have curl; then
-  curl -fsSL "$CLI_INSTALL_URL" | sh
+  curl -fsSL "$CLI_INSTALL_URL" | sh || warn "CLI install failed; install manually: cli/install.sh"
 elif have wget; then
-  wget -qO- "$CLI_INSTALL_URL" | sh
+  wget -qO- "$CLI_INSTALL_URL" | sh || warn "CLI install failed; install manually: cli/install.sh"
 else
   warn "curl/wget not found; skipping CLI install. Install manually: cli/install.sh"
 fi

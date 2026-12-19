@@ -4,57 +4,95 @@ Using Docker Compose you can deploy multiple containers to support Cloudreve's o
 
 ## Prerequisites {#prerequisites}
 
-Please refer to the [Docker Compose installation documentation](https://docs.docker.com/compose/install/) to install Docker and Docker Compose.
+Please refer to the [Docker installation documentation](https://docs.docker.com/engine/install/) to install Docker and Docker Compose.
 
-## Prepare Compose Files {#prepare-docker-compose-yml}
+## One-Command Install {#one-command-install}
 
-Clone the [Docker Compose repository](https://github.com/cloudreve/docker-compose) to your server:
-
-```bash
-git clone https://github.com/cloudreve/docker-compose.git ~/cloudreve
-cd ~/cloudreve
-```
-
-Copy the example environment file:
+The fastest way to get a Docker Compose deployment running is the easy install script. It checks for Docker, writes a `docker-compose.yml`, pulls the images, starts the stack, and installs the `cr`/`cloudreve-cli` terminal client:
 
 ```bash
-cp .env.example .env
+curl -sSL https://raw.githubusercontent.com/Dvorinka/cloudreve/master/install.sh | sh
 ```
 
-The repository contains the following compose files:
+The script auto-detects your OS/arch and works on Linux, macOS, and Windows (Docker Desktop). It starts Cloudreve on port 5212 with PostgreSQL and Redis.
 
-| File | Description |
-| --- | --- |
-| `docker-compose.yml` | Base stack: Cloudreve + PostgreSQL + Redis |
-| `docker-compose.pro.yml` | Pro edition override: switches to Pro image and adds license key |
-| `docker-compose.fts.yml` | Full-text search addon: adds Apache Tika and Meilisearch, see [Full-text Search](../../usage/search/fts) |
+After it finishes, open `http://localhost:5212` and register an account — the first registered account becomes the administrator.
 
-## Start {#start}
+## Alternative: Manual Compose {#manual-compose}
 
-:::tabs
-== Community Edition
+If you prefer to manage the compose file yourself, write a `docker-compose.yml` using the fork image:
 
-Run the following command in the directory where the `docker-compose.yml` file is located:
+```yaml
+services:
+  cloudreve:
+    image: ghcr.io/dvorinka/cloudreve:latest
+    container_name: cloudreve-backend
+    depends_on:
+      - postgresql
+      - redis
+    restart: unless-stopped
+    ports:
+      - 5212:5212
+      - 6888:6888
+      - 6888:6888/udp
+    environment:
+      - CR_CONF_Database.Type=postgres
+      - CR_CONF_Database.Host=postgresql
+      - CR_CONF_Database.User=cloudreve
+      - CR_CONF_Database.Name=cloudreve
+      - CR_CONF_Database.Port=5432
+      - CR_CONF_Database.MaxOpenConns=200
+      - CR_CONF_Redis.Server=redis:6379
+    volumes:
+      - backend_data:/cloudreve/data
+
+  postgresql:
+    image: postgres:17
+    container_name: postgresql
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=cloudreve
+      - POSTGRES_DB=cloudreve
+      - POSTGRES_HOST_AUTH_METHOD=trust
+    volumes:
+      - database_postgres:/var/lib/postgresql/data
+
+  redis:
+    image: redis:latest
+    container_name: redis
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+
+volumes:
+  backend_data:
+  database_postgres:
+  redis_data:
+```
+
+Then start it:
 
 ```bash
-docker compose up -d
+docker compose pull && docker compose up -d
 ```
 
-== Pro Edition
+This fork is a drop-in replacement for upstream Cloudreve: same schema lineage, same `/cloudreve/data` volume layout, same `CR_CONF_*` env vars, same port 5212. Existing accounts, files, shares, and settings carry over — schema migrations run automatically on first boot. Back up your data volume and database first, as with any upgrade.
 
-In the [Pro license management panel](https://cloudreve.org/login), click the `Get Docker Image` button and generate an account for logging into the Pro edition private image registry. Click the `Get Authorization Key` button, and save the obtained authorization key as `CR_LICENSE_KEY` in the `.env` file.
+## Migrating from Upstream Cloudreve {#migrating-from-upstream}
+
+Already running upstream `cloudreve/cloudreve` with Docker Compose? Use `migrate.sh` to switch to this fork. It backs up your compose file, swaps the image, and restarts — your volumes, database, and config are preserved:
 
 ```bash
-# Log in to the Pro edition private image registry
-docker login -u obtained_username -p obtained_password release.cloudreve.org
-
-# Edit .env and set CR_LICENSE_KEY=your_authorization_key
-
-# Start with Pro override
-docker compose -f docker-compose.yml -f docker-compose.pro.yml up -d
+curl -sSL https://raw.githubusercontent.com/Dvorinka/cloudreve/master/migrate.sh | sh
 ```
 
-:::
+If your compose file lives elsewhere, pass the directory:
+
+```bash
+curl -sSL https://raw.githubusercontent.com/Dvorinka/cloudreve/master/migrate.sh | sh -s -- /path/to/compose/dir
+```
+
+Migration swaps only the container image (`cloudreve/cloudreve` → `ghcr.io/dvorinka/cloudreve:latest`) and installs nothing else.
 
 ## Next Steps {#next-steps}
 
@@ -74,16 +112,29 @@ docker logs -f container_ID
 
 :::
 
-::: details Cloudreve reports `Please specify license key by ...`
+::: details How to upgrade Cloudreve?
 
-Please check whether you have correctly set the `CR_LICENSE_KEY` environment variable before starting. Its value should be the authorization key obtained from the [Pro license management panel](https://cloudreve.org/login).
+For Docker Compose, run [`migrate.sh`](https://raw.githubusercontent.com/Dvorinka/cloudreve/master/migrate.sh) again (it is safe to re-run), or simply:
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+For a single container, stop and remove the old container, then start a new one with the same volume:
+
+```bash
+docker stop cloudreve && docker rm cloudreve
+docker run -d --name cloudreve --restart unless-stopped \
+  -p 5212:5212 -v backend_data:/cloudreve/data \
+  ghcr.io/dvorinka/cloudreve:latest
+```
+
+You also need to refer to the [Upgrade Cloudreve](../../maintain/upgrade) page to complete the subsequent process.
 
 :::
 
-::: details How to upgrade Cloudreve?
+::: details Cloudreve reports `Please specify license key by ...`
 
-<!--@include: ../../parts/docker-compose-upgrade.md-->
-
-You also need to refer to the [Upgrade Cloudreve](../../maintain/upgrade) page to complete the subsequent process.
+This fork has no Pro tier — `CR_LICENSE_KEY` is ignored and Pro-class features are reimplemented as free features. You can safely disregard license-key messages.
 
 :::

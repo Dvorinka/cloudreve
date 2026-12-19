@@ -91,7 +91,7 @@ In non-container environments, this usually isn't an issue, but if Cloudreve or 
   docker run -d --name cloudreve \
   -v /var/www/cloudreve/download/temp:/var/www/cloudreve/data/temp \
   -p 5212:5212 \
-  cloudreve/cloudreve:latest
+  ghcr.io/dvorinka/cloudreve:latest
   ```
 
 - If the downloader runs in a container and Cloudreve runs on the host machine, mount the host downloader's `/cloudreve/data` directory to the same path `/cloudreve/data` on the host; or specify another directory in the node downloader configuration, such as `/var/www/cloudreve/download/temp`, then mount this directory to the same path on the host, for example:

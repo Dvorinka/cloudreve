@@ -4,57 +4,95 @@
 
 ## 前置准备 {#prerequisites}
 
-请参考 [Docker Compose 安装文档](https://docs.docker.com/compose/install/) 安装 Docker 和 Docker Compose。
+请参考 [Docker 安装文档](https://docs.docker.com/engine/install/) 安装 Docker 和 Docker Compose。
 
-## 准备 Compose 文件 {#prepare-docker-compose-yml}
+## 一键安装 {#one-command-install}
 
-将 [Docker Compose 仓库](https://github.com/cloudreve/docker-compose) 克隆到服务端：
-
-```bash
-git clone https://github.com/cloudreve/docker-compose.git ~/cloudreve
-cd ~/cloudreve
-```
-
-复制示例环境变量文件：
+启动 Docker Compose 部署最快的方式是使用安装脚本。它会检查 Docker，生成 `docker-compose.yml`，拉取镜像，启动服务，并安装 `cr`/`cloudreve-cli` 终端客户端：
 
 ```bash
-cp .env.example .env
+curl -sSL https://raw.githubusercontent.com/Dvorinka/cloudreve/master/install.sh | sh
 ```
 
-仓库中包含以下 Compose 文件：
+脚本会自动识别操作系统与架构，支持 Linux、macOS 和 Windows（Docker Desktop）。安装完成后，Cloudreve 将运行在 5212 端口，并随附 PostgreSQL 与 Redis。
 
-| 文件 | 说明 |
-| --- | --- |
-| `docker-compose.yml` | 基础服务栈：Cloudreve + PostgreSQL + Redis |
-| `docker-compose.pro.yml` | Pro 版覆盖：切换为 Pro 镜像并添加授权密钥 |
-| `docker-compose.fts.yml` | 全文搜索附加组件：添加 Apache Tika 和 Meilisearch，详见[全文搜索](../../usage/search/fts) |
+完成后，访问 `http://localhost:5212` 并注册一个账户，首个注册的账户会被设置为管理员。
 
-## 启动 {#start}
+## 备选：手动 Compose {#manual-compose}
 
-:::tabs
-== 社区版
+如果你希望自行管理 Compose 文件，请使用本 Fork 镜像编写 `docker-compose.yml`：
 
-在 `docker-compose.yml` 文件所在目录下运行：
+```yaml
+services:
+  cloudreve:
+    image: ghcr.io/dvorinka/cloudreve:latest
+    container_name: cloudreve-backend
+    depends_on:
+      - postgresql
+      - redis
+    restart: unless-stopped
+    ports:
+      - 5212:5212
+      - 6888:6888
+      - 6888:6888/udp
+    environment:
+      - CR_CONF_Database.Type=postgres
+      - CR_CONF_Database.Host=postgresql
+      - CR_CONF_Database.User=cloudreve
+      - CR_CONF_Database.Name=cloudreve
+      - CR_CONF_Database.Port=5432
+      - CR_CONF_Database.MaxOpenConns=200
+      - CR_CONF_Redis.Server=redis:6379
+    volumes:
+      - backend_data:/cloudreve/data
+
+  postgresql:
+    image: postgres:17
+    container_name: postgresql
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=cloudreve
+      - POSTGRES_DB=cloudreve
+      - POSTGRES_HOST_AUTH_METHOD=trust
+    volumes:
+      - database_postgres:/var/lib/postgresql/data
+
+  redis:
+    image: redis:latest
+    container_name: redis
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+
+volumes:
+  backend_data:
+  database_postgres:
+  redis_data:
+```
+
+然后启动：
 
 ```bash
-docker compose up -d
+docker compose pull && docker compose up -d
 ```
 
-== Pro 版
+本 Fork 是上游 Cloudreve 的无缝替代品：相同的 schema 血缘、相同的 `/cloudreve/data` 卷布局、相同的 `CR_CONF_*` 环境变量、相同的 5212 端口。现有账户、文件、分享和设置会保留 — 架构迁移会在首次启动时自动运行。升级前请先备份数据卷和数据库。
 
-在 [Pro 授权管理面板](https://cloudreve.org/login) 点击 `获取 Docker 镜像` 按钮，并生成一份用于登录 Pro 版本私有镜像仓库的账号，点击`获取授权密钥`按钮，将获取到的授权密钥保存到 `.env` 文件中的 `CR_LICENSE_KEY`。
+## 从上游 Cloudreve 迁移 {#migrating-from-upstream}
+
+已经使用 Docker Compose 运行上游 `cloudreve/cloudreve`？使用 `migrate.sh` 切换到本 Fork。它会备份 Compose 文件、替换镜像并重启 — 你的卷、数据库和配置会被保留：
 
 ```bash
-# 登录 Pro 版本私有镜像仓库
-docker login -u 获取到的用户名 -p 获取到的密码 release.cloudreve.org
-
-# 编辑 .env 文件，设置 CR_LICENSE_KEY=你的授权密钥
-
-# 使用 Pro 覆盖文件启动
-docker compose -f docker-compose.yml -f docker-compose.pro.yml up -d
+curl -sSL https://raw.githubusercontent.com/Dvorinka/cloudreve/master/migrate.sh | sh
 ```
 
-:::
+如果 Compose 文件位于其他目录，请传入目录路径：
+
+```bash
+curl -sSL https://raw.githubusercontent.com/Dvorinka/cloudreve/master/migrate.sh | sh -s -- /path/to/compose/dir
+```
+
+迁移只替换容器镜像（`cloudreve/cloudreve` → `ghcr.io/dvorinka/cloudreve:latest`），不会安装其他内容。
 
 ## 下一步 {#next-steps}
 
@@ -74,16 +112,29 @@ docker logs -f 容器ID
 
 :::
 
-::: details Cloudreve 报错 `Please specify license key by ...`
+::: details 如何更新 Cloudreve？
 
-请检查你在启动前是否正确设置了 `CR_LICENSE_KEY` 环境变量，其值为你在 [Pro 授权管理面板](https://cloudreve.org/login) 获取到的授权密钥。
+对于 Docker Compose，再次运行 [`migrate.sh`](https://raw.githubusercontent.com/Dvorinka/cloudreve/master/migrate.sh)（可安全重复执行），或直接：
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+对于单容器，停止并删除当前容器，再使用相同卷启动新容器：
+
+```bash
+docker stop cloudreve && docker rm cloudreve
+docker run -d --name cloudreve --restart unless-stopped \
+  -p 5212:5212 -v backend_data:/cloudreve/data \
+  ghcr.io/dvorinka/cloudreve:latest
+```
+
+你还需要参考 [更新 Cloudreve](../../maintain/upgrade) 页面，完成后续流程。
 
 :::
 
-::: details 如何更新 Cloudreve？
+::: details Cloudreve 报错 `Please specify license key by ...`
 
-<!--@include: ../../parts/docker-compose-upgrade.md-->
-
-你还需要参考 [更新 Cloudreve](../../maintain/upgrade) 页面，完成后续流程。
+本 Fork 没有 Pro 版本，`CR_LICENSE_KEY` 会被忽略，Pro 级功能已作为免费功能重新实现。你可以安全地忽略授权密钥相关提示。
 
 :::
