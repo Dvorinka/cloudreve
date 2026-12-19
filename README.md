@@ -23,10 +23,11 @@
 
 | | |
 |---|---|
+| **Easy install (full stack)** | Server (docker compose) + app start + `cr`/`cloudreve-cli`: `curl -sSL https://raw.githubusercontent.com/Dvorinka/cloudreve/master/install.sh \| sh` |
 | **Server** | `docker run -d -p 5212:5212 -v backend_data:/cloudreve/data ghcr.io/dvorinka/cloudreve:latest` — or a standalone binary from [Releases](https://github.com/Dvorinka/cloudreve/releases) |
 | **Desktop** | Windows/macOS/Linux sync client — on-demand files, Explorer share menu, in-app updates: [latest desktop release](https://github.com/Dvorinka/cloudreve/releases/latest) |
 | **Android** | Signed APK (sideload) and AAB (Play): [android-v1.1.0](https://github.com/Dvorinka/cloudreve/releases/tag/android-v1.1.0) |
-| **CLI** | Terminal client (`cr` / `cloudreve-cli`) for Linux, macOS, Windows: `curl -fsSL https://raw.githubusercontent.com/Dvorinka/cloudreve/master/cli/install.sh \| sh` — see [cli/README.md](cli/README.md) |
+| **CLI only** | Terminal client (`cr` / `cloudreve-cli`) for Linux, macOS, Windows: `curl -fsSL https://raw.githubusercontent.com/Dvorinka/cloudreve/master/cli/install.sh \| sh` — see [cli/README.md](cli/README.md) |
 
 ## What this fork does differently
 
@@ -51,25 +52,19 @@ volume layout, same `CR_CONF_*` env vars, same port 5212. Existing accounts, fil
 carry over — schema migrations run automatically on first boot. Back up your data volume and
 database first, as with any upgrade.
 
-**Docker Compose** — one command (backs up your compose file, swaps the image, restarts):
+**Docker Compose** — one command (auto-detects your compose dir; backs up the compose file, swaps the image, restarts):
+
+```bash
+curl -sSL https://raw.githubusercontent.com/Dvorinka/cloudreve/master/migrate.sh | sh
+```
+
+Or, if your compose file lives elsewhere, pass the directory:
 
 ```bash
 curl -sSL https://raw.githubusercontent.com/Dvorinka/cloudreve/master/migrate.sh | sh -s -- /path/to/compose/dir
 ```
 
-Or edit `docker-compose.yml` by hand — only the image changes, everything else stays identical to
-the [upstream compose setup](https://github.com/cloudreve/docker-compose):
-
-```diff
- services:
-   cloudreve:
--    image: cloudreve/cloudreve:v4
-+    image: ghcr.io/dvorinka/cloudreve:latest
-```
-
-```bash
-docker compose pull && docker compose up -d
-```
+Migration swaps only the container image (`cloudreve/cloudreve` → `ghcr.io/dvorinka/cloudreve:latest`). Your volumes, database, and env config are preserved; schema migrations run automatically on first boot.
 
 **Plain docker** — same flags, new image:
 
