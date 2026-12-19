@@ -1,12 +1,29 @@
 #!/bin/sh
 # migrate.sh — switch an existing upstream Cloudreve docker-compose deployment
 # to this fork. All data (volumes, database, env config) is preserved; only the
-# container image changes. Usage: sh migrate.sh [compose-project-dir]
-
+# container image changes. Migration only — no CLI or binaries are installed.
+#
+#   sh migrate.sh                # auto-detects the compose dir
+#   sh migrate.sh /path/to/compose/dir   # explicit directory override
+#
 set -eu
 
-DIR="${1:-.}"
 IMAGE="ghcr.io/dvorinka/cloudreve:latest"
+
+# Resolve the compose directory: explicit arg wins, otherwise auto-detect.
+DIR="${1:-}"
+if [ -z "$DIR" ]; then
+    for candidate in . "$HOME/cloudreve" "$HOME/docker/cloudreve" "$HOME/docker-compose/cloudreve"; do
+        for f in docker-compose.yml docker-compose.yaml compose.yml compose.yaml; do
+            if [ -f "$candidate/$f" ]; then DIR="$candidate"; break 2; fi
+        done
+    done
+fi
+
+if [ -z "$DIR" ]; then
+    echo "No compose file found. Pass the directory: sh migrate.sh /path/to/compose/dir" >&2
+    exit 1
+fi
 
 for f in docker-compose.yml docker-compose.yaml compose.yml compose.yaml; do
     if [ -f "$DIR/$f" ]; then COMPOSE_FILE="$DIR/$f"; break; fi
