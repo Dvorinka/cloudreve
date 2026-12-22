@@ -701,6 +701,7 @@ pub fn run() {
             commands::resolve_conflict,
             commands::resolve_all_conflicts,
             commands::get_drives_info,
+            commands::get_platform_integration_status,
             commands::get_file_icon,
             commands::show_file_in_explorer,
             commands::create_share,

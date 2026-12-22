@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.DropdownMenu
@@ -65,6 +66,7 @@ internal fun FolderTopBar(
     onSelect: () -> Unit,
     onRefresh: () -> Unit,
     onFavorites: () -> Unit,
+    onSyncActivity: () -> Unit = {},
     onSettings: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -131,6 +133,11 @@ internal fun FolderTopBar(
                             )
                         },
                         onClick = { menuOpen = false; onFavorites() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Sync & Activity") },
+                        leadingIcon = { Icon(Icons.Default.Sync, null) },
+                        onClick = { menuOpen = false; onSyncActivity() },
                     )
                     DropdownMenuItem(
                         text = { Text("Settings") },

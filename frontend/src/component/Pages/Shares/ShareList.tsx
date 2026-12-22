@@ -1,5 +1,18 @@
-import { useCallback, useEffect, useState } from "react";
-import { Box, Button, Container, FormControl, Grid, ListItemText, SelectChangeEvent, Stack } from "@mui/material";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Box,
+  Button,
+  Chip,
+  Container,
+  FormControl,
+  Grid,
+  InputAdornment,
+  ListItemText,
+  SelectChangeEvent,
+  Stack,
+  TextField,
+  Typography,
+} from "@mui/material";
 import { useSnackbar } from "notistack";
 import { useTranslation } from "react-i18next";
 import PageHeader from "../PageHeader.tsx";
@@ -15,8 +28,17 @@ import { Share } from "../../../api/explorer.ts";
 import { DenseSelect } from "../../Common/StyledComponents.tsx";
 import { SquareMenuItem } from "../../FileManager/ContextMenu/ContextMenu.tsx";
 import PageContainer from "../PageContainer.tsx";
+import Search from "../../Icons/Search.tsx";
 
 const defaultPageSize = 50;
+type ShareFilter = "all" | "active" | "expired" | "upload_only";
+
+const isShareExpired = (share: Share): boolean => {
+  if (share.expired) return true;
+  if (share.remain_downloads === 0) return true;
+  if (share.expires && new Date(share.expires).getTime() <= Date.now()) return true;
+  return false;
+};
 
 const ShareList = () => {
   const { t } = useTranslation();
@@ -29,6 +51,8 @@ const ShareList = () => {
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelectedIds] = useState<Set<string>>(new Set());
   const [saveLinkOpen, setSaveLinkOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<ShareFilter>("all");
   const lastUpdatedShare = useAppSelector((state) => state.globalState.lastUpdatedShare);
 
   useEffect(() => {
@@ -121,6 +145,37 @@ const ShareList = () => {
     [refresh, setOrderDirection],
   );
 
+  const counts = useMemo(() => {
+    let active = 0;
+    let expired = 0;
+    let uploadOnly = 0;
+    for (const s of shares) {
+      if (isShareExpired(s)) expired++;
+      else active++;
+      if (s.upload_only) uploadOnly++;
+    }
+    return { all: shares.length, active, expired, upload_only: uploadOnly };
+  }, [shares]);
+
+  const filteredShares = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return shares.filter((s) => {
+      if (filter === "active" && isShareExpired(s)) return false;
+      if (filter === "expired" && !isShareExpired(s)) return false;
+      if (filter === "upload_only" && !s.upload_only) return false;
+      if (!q) return true;
+      return (
+        (s.name ?? "").toLowerCase().includes(q) ||
+        (s.slug ?? "").toLowerCase().includes(q) ||
+        s.id.toLowerCase().includes(q) ||
+        (s.note ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [shares, search, filter]);
+
+  const hasFilter = search.trim().length > 0 || filter !== "all";
+  const showToolbar = shares.length > 0 || hasFilter;
+
   return (
     <PageContainer>
       <Container maxWidth="lg">
@@ -178,8 +233,63 @@ const ShareList = () => {
           title={t("application:navbar.myShare")}
         />
 
+        {showToolbar && (
+          <Stack
+            direction={{ xs: "column", md: "row" }}
+            spacing={1.5}
+            alignItems={{ xs: "stretch", md: "center" }}
+            justifyContent="space-between"
+            sx={{ mb: 2 }}
+          >
+            <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+              {(
+                [
+                  { id: "all", label: t("application:share.filterAll", "All") },
+                  { id: "active", label: t("application:share.filterActive", "Active") },
+                  { id: "expired", label: t("application:share.filterExpired", "Expired") },
+                  { id: "upload_only", label: t("application:share.filterUploadOnly", "Upload only") },
+                ] as const
+              ).map(({ id, label }) => (
+                <Chip
+                  key={id}
+                  size="small"
+                  clickable
+                  label={`${label} (${counts[id]})`}
+                  color={filter === id ? "primary" : "default"}
+                  variant={filter === id ? "filled" : "outlined"}
+                  onClick={() => setFilter(id)}
+                  sx={{ fontVariantNumeric: "tabular-nums" }}
+                />
+              ))}
+            </Stack>
+            <Stack direction="row" spacing={1} alignItems="center">
+              <TextField
+                size="small"
+                placeholder={t("application:share.searchPlaceholder", "Search name, slug, or note")}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                slotProps={{
+                  input: {
+                    startAdornment: (
+                      <InputAdornment position="start">
+                        <Search sx={{ fontSize: 18, color: "text.secondary" }} />
+                      </InputAdornment>
+                    ),
+                  },
+                }}
+                sx={{ minWidth: { xs: 0, sm: 275 }, flex: { xs: 1, sm: "none" } }}
+              />
+              {hasFilter && (
+                <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                  {t("application:share.matchingCount", "{{count}} shown", { count: filteredShares.length })}
+                </Typography>
+              )}
+            </Stack>
+          </Stack>
+        )}
+
         <Grid container spacing={1}>
-          {shares.map((share) => (
+          {filteredShares.map((share) => (
             <ShareCard
               share={share}
               key={share.id}
@@ -203,7 +313,25 @@ const ShareList = () => {
           )}
         </Grid>
 
-        {nextPageToken == undefined && shares.length == 0 && (
+        {hasFilter && filteredShares.length == 0 && nextPageToken == undefined && (
+          <Stack spacing={1.5} alignItems="center" sx={{ py: 6 }}>
+            <Typography variant="body2" color="text.secondary">
+              {t("application:share.noFilterMatches", "No shares match your current search or filter.")}
+            </Typography>
+            <Button
+              size="small"
+              variant="outlined"
+              onClick={() => {
+                setSearch("");
+                setFilter("all");
+              }}
+            >
+              {t("application:share.clearFilters", "Clear filters")}
+            </Button>
+          </Stack>
+        )}
+
+        {!hasFilter && nextPageToken == undefined && shares.length == 0 && (
           <Box sx={{ p: 1, width: "100%", textAlign: "center" }}>
             <Nothing size={0.8} top={63} primary={t("setting.listEmpty")} />
           </Box>

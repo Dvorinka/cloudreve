@@ -1,4 +1,5 @@
-import { Alert, Box, Button, CircularProgress, Container, Divider, FormControlLabel, InputAdornment, Radio, RadioGroup, Snackbar, Typography } from "@mui/material";
+import { alpha, Alert, Box, Button, CircularProgress, Container, Divider, FormControlLabel, InputAdornment, Radio, RadioGroup, Snackbar, Stack, Typography } from "@mui/material";
+import { CheckCircleRounded, ContentCopyRounded, CheckRounded } from "@mui/icons-material";
 import { openUrl, openPath } from "@tauri-apps/plugin-opener";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { invoke } from '@tauri-apps/api/core';
@@ -18,6 +19,7 @@ import {
   isValidationError,
   validateSiteVersion,
   type TokenResponse,
+  type ValidationDiagnostic,
 } from "../utils/siteValidation";
 import {
   passwordLogin,
@@ -100,13 +102,20 @@ export default function AddDrive({ mode = "add" }: AddDriveProps) {
   const [siteUrl, setSiteUrl] = useState(isReauthorize ? decodedSiteUrl : "");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [diagnostic, setDiagnostic] = useState<ValidationDiagnostic | null>(null);
+  const [diagCopied, setDiagCopied] = useState(false);
   const [snackbarOpen, setSnackbarOpen] = useState(false);
   const theme = useTheme();
   const defaultLogo = useMemo(
     () => (theme.palette.mode === "dark" ? logoLight : logoDark),
     [theme.palette.mode]
   );
-  const [logo, setLogo] = useState(defaultLogo);
+  const [customLogo, setCustomLogo] = useState<{ url: string; src: string } | null>(null);
+  const trimmedSiteUrl = siteUrl.trim();
+  const logo =
+    customLogo && trimmedSiteUrl && isValidUrl(trimmedSiteUrl) && customLogo.url === trimmedSiteUrl
+      ? customLogo.src
+      : defaultLogo;
   const [authorizeUrl, setAuthorizeUrl] = useState<string | null>(null);
   const [pageState, setPageState] = useState<PageState>(isReauthorize ? "url_input" : "url_input");
   const [localPath, setLocalPath] = useState("");
@@ -180,7 +189,7 @@ export default function AddDrive({ mode = "add" }: AddDriveProps) {
           // Preload the image to ensure it loads successfully
           const img = new Image();
           img.onload = () => {
-            setLogo(iconUrl);
+            setCustomLogo({ url: trimmedUrl, src: iconUrl });
             currentIconUrl.current = iconUrl;
           };
           img.onerror = () => {
@@ -196,19 +205,12 @@ export default function AddDrive({ mode = "add" }: AddDriveProps) {
       });
   };
 
-  // Reset logo when URL is cleared or becomes invalid
-  useEffect(() => {
-    if (!siteUrl.trim() || !isValidUrl(siteUrl.trim())) {
-      setLogo(defaultLogo);
-      lastFetchedUrl.current = "";
-      currentIconUrl.current = undefined;
-    }
-  }, [siteUrl, defaultLogo]);
-
   // Shared authorization logic
   const startAuthorization = useCallback(async (urlToAuthorize: string) => {
     setLoading(true);
     setSnackbarOpen(false);
+    setDiagnostic(null);
+    setError("");
 
     try {
       // Validate site version first
@@ -240,11 +242,17 @@ export default function AddDrive({ mode = "add" }: AddDriveProps) {
     } catch (error) {
       if (isValidationError(error)) {
         setError(t(`addDrive.errors.${error.type}`, error.params));
+        setDiagnostic(error.diagnostic ?? null);
+        if (!error.diagnostic) setSnackbarOpen(true);
       } else {
         const message = error instanceof Error ? error.message : String(error);
         setError(t("addDrive.errors.connectionFailed", { message }));
+        setDiagnostic({
+          stage: "Connection",
+          url: urlToAuthorize.trim(),
+          detail: message,
+        });
       }
-      setSnackbarOpen(true);
     } finally {
       setLoading(false);
     }
@@ -260,7 +268,7 @@ export default function AddDrive({ mode = "add" }: AddDriveProps) {
           if (iconUrl) {
             const img = new Image();
             img.onload = () => {
-              setLogo(iconUrl);
+              setCustomLogo({ url: decodedSiteUrl.trim(), src: iconUrl });
               currentIconUrl.current = iconUrl;
             };
             img.src = iconUrl;
@@ -300,11 +308,38 @@ export default function AddDrive({ mode = "add" }: AddDriveProps) {
   const reportAuthError = (error: unknown) => {
     if (isValidationError(error)) {
       setError(t(`addDrive.errors.${error.type}`, error.params));
+      setDiagnostic(error.diagnostic ?? null);
+      if (!error.diagnostic) setSnackbarOpen(true);
     } else {
       const message = error instanceof Error ? error.message : String(error);
       setError(t("addDrive.errors.connectionFailed", { message }));
+      setDiagnostic({
+        stage: "Connection",
+        url: siteUrl.trim(),
+        detail: message,
+      });
     }
-    setSnackbarOpen(true);
+  };
+
+  const handleCopyDiagnostic = async () => {
+    if (!diagnostic) return;
+    const text = [
+      `Cloudreve Desktop connection diagnostic`,
+      `Stage: ${diagnostic.stage}`,
+      `Endpoint: ${diagnostic.url}`,
+      diagnostic.status !== undefined ? `HTTP Status: ${diagnostic.status}` : null,
+      `Detail: ${diagnostic.detail}`,
+      diagnostic.hint ? `Hint: ${diagnostic.hint}` : null,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      setDiagCopied(true);
+      setTimeout(() => setDiagCopied(false), 2000);
+    } catch (err) {
+      console.error("Failed to copy diagnostic:", err);
+    }
   };
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {
@@ -472,6 +507,13 @@ export default function AddDrive({ mode = "add" }: AddDriveProps) {
     await getCurrentWindow().close();
   }
 
+  const activeStep = pageState === "url_input" ? 0 : pageState === "waiting" ? 1 : 2;
+  const wizardSteps = [
+    t("addDrive.stepServer", "Server"),
+    t("addDrive.stepSignIn", "Sign in"),
+    t("addDrive.stepFolder", "Folder"),
+  ];
+
   return (
     <Container maxWidth="sm" sx={{ backgroundColor: isWindows10 ? "#fff" : undefined, minHeight: "100vh", position: "relative" }}>
       <Box
@@ -496,6 +538,44 @@ export default function AddDrive({ mode = "add" }: AddDriveProps) {
             borderRadius: 3,
           }}
         >
+          {pageState !== "setting_up" && pageState !== "success" && (
+            <Stack direction="row" spacing={1.5} alignItems="center" sx={{ mb: 2 }}>
+              {wizardSteps.map((label, idx) => {
+                const done = idx < activeStep;
+                const current = idx === activeStep;
+                return (
+                  <Stack key={label} direction="row" spacing={0.75} alignItems="center">
+                    <Box
+                      sx={{
+                        width: 22,
+                        height: 22,
+                        borderRadius: "50%",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        fontSize: "0.72rem",
+                        fontWeight: 700,
+                        bgcolor: current || done ? "primary.main" : "action.hover",
+                        color: current || done ? "primary.contrastText" : "text.secondary",
+                      }}
+                    >
+                      {idx + 1}
+                    </Box>
+                    <Typography
+                      variant="caption"
+                      fontWeight={current ? 600 : 400}
+                      color={current ? "text.primary" : "text.secondary"}
+                    >
+                      {label}
+                    </Typography>
+                    {idx < wizardSteps.length - 1 && (
+                      <Box sx={{ width: 20, height: 1, bgcolor: done ? "primary.main" : "divider", ml: 0.5 }} />
+                    )}
+                  </Stack>
+                );
+              })}
+            </Stack>
+          )}
           {pageState !== "setting_up" && pageState !== "success" && <Box
             component="img"
             src={logo}
@@ -503,19 +583,28 @@ export default function AddDrive({ mode = "add" }: AddDriveProps) {
             sx={{
               width: 120,
               height: "auto",
-              mb: 2,
+              mb: 1,
             }}
           />}
 
           {pageState === "success" ? (
             // Success state - all done!
             <>
-              <Typography
-                variant="h1"
-                sx={{ fontSize: 64, mt: 2 }}
+              <Box
+                sx={{
+                  width: 72,
+                  height: 72,
+                  mt: 2,
+                  borderRadius: "50%",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  bgcolor: (tTheme) => alpha(tTheme.palette.success.main, 0.14),
+                  color: "success.main",
+                }}
               >
-                🎉
-              </Typography>
+                <CheckCircleRounded sx={{ fontSize: 42 }} />
+              </Box>
               <Typography
                 sx={{ mt: 2 }}
                 variant="h5"
@@ -793,7 +882,14 @@ export default function AddDrive({ mode = "add" }: AddDriveProps) {
                   label={t("addDrive.siteUrl")}
                   placeholder={t("addDrive.siteUrlPlaceholder")}
                   value={siteUrl}
-                  onChange={(e) => setSiteUrl(e.target.value)}
+                  onChange={(e) => {
+                    const nextUrl = e.target.value;
+                    setSiteUrl(nextUrl);
+                    if (!nextUrl.trim() || !isValidUrl(nextUrl.trim())) {
+                      lastFetchedUrl.current = "";
+                      currentIconUrl.current = undefined;
+                    }
+                  }}
                   onBlur={handleUrlBlur}
                   variant="filled"
                   type="url"
@@ -810,6 +906,45 @@ export default function AddDrive({ mode = "add" }: AddDriveProps) {
                   {t("addDrive.connect")}
                 </Button>
               </Box>
+
+              {diagnostic && (
+                <Alert
+                  severity="error"
+                  sx={{ width: "100%", mt: 1.5, "& .MuiAlert-message": { width: "100%" } }}
+                >
+                  <Typography variant="body2" fontWeight={600} sx={{ mb: 0.75 }}>
+                    {error || t("addDrive.errors.connectionFailed", { message: diagnostic.detail })}
+                  </Typography>
+                  <Stack spacing={0.35}>
+                    <Typography variant="caption" sx={{ display: "block", fontFamily: "monospace" }}>
+                      {t("addDrive.diagStage", "Stage")}: {diagnostic.stage}
+                      {diagnostic.status !== undefined ? ` (HTTP ${diagnostic.status})` : ""}
+                    </Typography>
+                    <Typography variant="caption" sx={{ display: "block", fontFamily: "monospace", wordBreak: "break-all" }}>
+                      {t("addDrive.diagEndpoint", "Endpoint")}: {diagnostic.url}
+                    </Typography>
+                    <Typography variant="caption" sx={{ display: "block" }}>
+                      {diagnostic.detail}
+                    </Typography>
+                    {diagnostic.hint && (
+                      <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5 }}>
+                        {diagnostic.hint}
+                      </Typography>
+                    )}
+                    <Box sx={{ pt: 0.75 }}>
+                      <Button
+                        color="inherit"
+                        variant="outlined"
+                        size="small"
+                        startIcon={diagCopied ? <CheckRounded fontSize="small" /> : <ContentCopyRounded fontSize="small" />}
+                        onClick={handleCopyDiagnostic}
+                      >
+                        {diagCopied ? t("addDrive.copiedDiagnostic", "Copied") : t("addDrive.copyDiagnostic", "Copy diagnostic")}
+                      </Button>
+                    </Box>
+                  </Stack>
+                </Alert>
+              )}
 
               {!isReauthorize && (
                 <>
@@ -912,7 +1047,7 @@ export default function AddDrive({ mode = "add" }: AddDriveProps) {
         </Box>
       </Box>
       <Snackbar
-        open={snackbarOpen}
+        open={snackbarOpen && !(pageState === "url_input" && diagnostic !== null)}
         autoHideDuration={6000}
         onClose={handleCloseSnackbar}
         message={error}

@@ -125,6 +125,8 @@ pub struct DriveInfo {
     pub enabled: bool,
     /// User ID
     pub user_id: String,
+    /// Sync mode ("full" or "on_demand")
+    pub sync_mode: String,
     /// Current drive status
     pub status: DriveInfoStatus,
     /// Capacity summary (None if not available)

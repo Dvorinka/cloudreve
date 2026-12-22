@@ -16,6 +16,11 @@ than behind a license key.
 
 ## Workflow
 
+For frontend development, start a local Cloudreve API and run `cd frontend && yarn dev`.
+Vite proxies API requests to `http://localhost:5212` by default. Set
+`CLOUDREVE_DEV_BACKEND=http://127.0.0.1:15212 yarn dev` to use an isolated
+backend on another port.
+
 1. Branch from `master` — never push to `master` directly.
 2. Keep changes idiomatic: Gin + ent on the backend, React + MUI + Redux conventions in `frontend/`,
    existing provider/interface seams over new abstractions.

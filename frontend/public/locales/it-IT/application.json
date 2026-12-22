@@ -1186,7 +1186,7 @@
     "downloadOurApp": "Scarica la nostra APP:",
     "fillInEndpoint": "Scansiona il codice QR sottostante con la nostra App (NON usare altre app per scansionare):",
     "loginApp": "Ora puoi iniziare a usare l'App. Se incontri problemi con il codice QR, puoi anche provare a inserire manualmente nome utente e password per accedere.",
-    "desktopApp": "Client Windows",
+    "desktopApp": "Client desktop",
     "desktopAppTitleLead": "Connettiti a ",
     "desktopAppTitleTrail": " utilizzando il client desktop Windows",
     "desktopAppDescription": "Connetti e gestisci i tuoi file cloud come un disco locale, con sincronizzazione bidirezionale, accesso offline e altro ancora.",

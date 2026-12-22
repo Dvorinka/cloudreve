@@ -1,9 +1,11 @@
 import {
+  alpha,
   Alert,
   Box,
   Button,
   Card,
   CardContent,
+  Chip,
   Dialog,
   DialogActions,
   DialogContent,
@@ -22,17 +24,20 @@ import {
   LanguageRounded,
   FolderOpenRounded,
   Add as AddIcon,
+  CheckCircleRounded,
+  CloudSyncRounded,
   DeleteOutlineRounded,
   RefreshRounded,
   SyncRounded,
   FilterListRounded,
+  ExtensionRounded,
 } from "@mui/icons-material";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import type { DriveInfo } from "./types";
+import type { DriveInfo, PlatformIntegrationStatus } from "./types";
 import {  SecondaryButton, SecondaryErrorButton } from "../../common/StyledComponent";
 import { ask } from '@tauri-apps/plugin-dialog';
 
@@ -46,6 +51,7 @@ interface DriveInfoResponse {
   remote_path: string;
   enabled: boolean;
   user_id: string;
+  sync_mode?: string;
   status: string;
   capacity?: {
     total: number;
@@ -57,6 +63,7 @@ interface DriveInfoResponse {
 export default function DrivesSection() {
   const { t } = useTranslation();
   const [drives, setDrives] = useState<DriveInfo[]>([]);
+  const [platformStatus, setPlatformStatus] = useState<PlatformIntegrationStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const isFetchingRef = useRef(false);
@@ -70,13 +77,18 @@ export default function DrivesSection() {
 
     isFetchingRef.current = true;
     try {
-      const result = await invoke<DriveInfoResponse[]>("get_drives_info");
+      const [result, osStatus] = await Promise.all([
+        invoke<DriveInfoResponse[]>("get_drives_info"),
+        invoke<PlatformIntegrationStatus>("get_platform_integration_status").catch(() => null),
+      ]);
       setDrives(
         result.map((drive) => ({
           ...drive,
+          sync_mode: drive.sync_mode === "on_demand" ? "on_demand" : "full",
           status: drive.status as DriveInfo["status"],
         }))
       );
+      setPlatformStatus(osStatus);
       setError(null);
     } catch (error) {
       setError(error instanceof Error ? error.message : String(error));
@@ -87,7 +99,10 @@ export default function DrivesSection() {
   }, []);
 
   useEffect(() => {
-    fetchDrives();
+    const timer = window.setTimeout(() => {
+      void fetchDrives();
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [fetchDrives]);
 
   const handleDelete = async (driveId: string, driveName: string) => {
@@ -233,6 +248,14 @@ export default function DrivesSection() {
     );
   }
 
+  const handleSyncNow = async () => {
+    try {
+      await invoke("sync_now");
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+    }
+  };
+
   return (
     <Box>
       {error && (
@@ -240,231 +263,316 @@ export default function DrivesSection() {
           {error}
         </Alert>
       )}
+      {platformStatus && (
+        <Card
+          variant="outlined"
+          sx={{
+            mb: 2,
+            bgcolor: (theme) => alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.06 : 0.03),
+            borderColor: (theme) => alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.24 : 0.16),
+          }}
+        >
+          <CardContent sx={{ py: 1.75, px: 2, "&:last-child": { pb: 1.75 } }}>
+            <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between" flexWrap="wrap" useFlexGap>
+              <Stack direction="row" spacing={1} alignItems="center">
+                <ExtensionRounded sx={{ fontSize: 18, color: "primary.main" }} />
+                <Typography variant="body2" fontWeight={600}>
+                  {t("settings.osIntegration", "{{os}} integration", { os: platformStatus.os })}
+                </Typography>
+              </Stack>
+              <Chip
+                size="small"
+                color={platformStatus.on_demand_available ? "success" : "default"}
+                variant="outlined"
+                label={
+                  platformStatus.on_demand_available
+                    ? `${platformStatus.on_demand_backend} ${t("settings.backendReady", "ready")}`
+                    : platformStatus.on_demand_backend
+                }
+                sx={{ height: 22 }}
+              />
+            </Stack>
+            <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5, mb: 1.25 }}>
+              {platformStatus.on_demand_detail}
+            </Typography>
+            <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
+              {platformStatus.helpers.map((helper) => (
+                <Tooltip key={helper.name} title={helper.detail}>
+                  <Chip
+                    size="small"
+                    icon={helper.installed ? <CheckCircleRounded sx={{ fontSize: 15 }} /> : undefined}
+                    label={`${helper.name}: ${helper.installed ? t("settings.helperInstalled", "Installed") : t("settings.helperOptional", "Optional")}`}
+                    color={helper.installed ? "primary" : "default"}
+                    variant={helper.installed ? "filled" : "outlined"}
+                    sx={{ height: 22, fontSize: "0.72rem" }}
+                  />
+                </Tooltip>
+              ))}
+            </Stack>
+          </CardContent>
+        </Card>
+      )}
       {drives.length === 0 ? (
         <Typography variant="body2" color="text.secondary">
           {t("settings.noDrives")}
         </Typography>
       ) : (
         <Stack spacing={2}>
-          {drives.map((drive) => (
-            <Card key={drive.id} variant="outlined">
-              <CardContent sx={{ pb: "16px!important" }}>
-                <Box
-                  sx={{
-                    display: "flex",
-                    alignItems: "flex-start",
-                    gap: 2,
-                  }}
-                >
-                  {/* Drive Icon */}
+          {drives.map((drive) => {
+            const pct =
+              drive.capacity && drive.capacity.total > 0
+                ? Math.min(100, Math.round((drive.capacity.used / drive.capacity.total) * 100))
+                : 0;
+            const barColor = pct >= 92 ? "error" : pct >= 80 ? "warning" : "primary";
+            const statusColor = getStatusColor(drive.status);
+            return (
+              <Card key={drive.id} variant="outlined">
+                <CardContent sx={{ pb: "16px!important" }}>
                   <Box
                     sx={{
-                      width: 48,
-                      height: 48,
-                      borderRadius: 1,
-                      overflow: "hidden",
-                      flexShrink: 0,
-                      bgcolor: "action.hover",
                       display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
+                      alignItems: "flex-start",
+                      gap: 2,
                     }}
                   >
-                    {drive.raw_icon_path ? (
-                      <img
-                        src={convertFileSrc(drive.raw_icon_path)}
-                        alt=""
-                        style={{ width: 40, height: 40, objectFit: "contain" }}
-                      />
-                    ) : (
-                      <FolderOpenIcon sx={{ fontSize: 32, color: "text.secondary" }} />
-                    )}
-                  </Box>
-
-                  {/* Drive Info */}
-                  <Box sx={{ flex: 1, minWidth: 0 }}>
-                    {/* Name and Status */}
+                    {/* Drive Icon */}
                     <Box
                       sx={{
+                        width: 48,
+                        height: 48,
+                        borderRadius: 1.5,
+                        overflow: "hidden",
+                        flexShrink: 0,
+                        bgcolor: "action.hover",
                         display: "flex",
                         alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 1,
-                        mb: 1,
+                        justifyContent: "center",
                       }}
                     >
-                      <Typography variant="body1" fontWeight={600} noWrap>
-                        {drive.name}
-                      </Typography>
-                      <Box
-                        sx={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 0.5,
-                        }}
-                      >
-                        <Box
-                          sx={{
-                            width: 8,
-                            height: 8,
-                            borderRadius: "50%",
-                            bgcolor: getStatusColor(drive.status),
-                          }}
+                      {drive.raw_icon_path ? (
+                        <img
+                          src={convertFileSrc(drive.raw_icon_path)}
+                          alt=""
+                          style={{ width: 40, height: 40, objectFit: "contain" }}
                         />
-                        <Typography
-                          variant="caption"
-                          sx={{ color: getStatusColor(drive.status) }}
-                        >
-                          {getStatusLabel(drive.status)}
-                        </Typography>
-                      </Box>
+                      ) : (
+                        <FolderOpenIcon sx={{ fontSize: 30, color: "text.secondary" }} />
+                      )}
                     </Box>
 
-                    {/* Site URL */}
-                    <Tooltip title={drive.remote_path} placement="bottom-start">
+                    {/* Drive Info */}
+                    <Box sx={{ flex: 1, minWidth: 0 }}>
+                      {/* Name, Sync mode, and Status */}
                       <Box
                         sx={{
                           display: "flex",
                           alignItems: "center",
-                          gap: 0.75,
-                          mb: 0.5,
+                          justifyContent: "space-between",
+                          flexWrap: "wrap",
+                          gap: 1,
+                          mb: 0.75,
                         }}
                       >
-                        <LanguageRounded
-                          sx={{ fontSize: 16, color: "text.secondary" }}
-                        />
-                        <Link
-                          component="button"
-                          variant="caption"
-                          color="text.secondary"
-                          underline="hover"
-                          onClick={() => handleOpenSite(drive.instance_url)}
+                        <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0 }}>
+                          <Typography variant="body1" fontWeight={600} noWrap>
+                            {drive.name}
+                          </Typography>
+                          <Chip
+                            size="small"
+                            variant="outlined"
+                            label={
+                              drive.sync_mode === "on_demand"
+                                ? t("settings.modeOnDemand", "On-Demand")
+                                : t("settings.modeFull", "Full Sync")
+                            }
+                            sx={{ height: 20, fontSize: "0.68rem" }}
+                          />
+                        </Stack>
+                        <Box
                           sx={{
-                            textAlign: "left",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 0.75,
+                            px: 1,
+                            py: 0.25,
+                            borderRadius: 999,
+                            bgcolor: alpha(statusColor, 0.14),
                           }}
                         >
-                          {drive.instance_url}
-                        </Link>
+                          <Box
+                            sx={{
+                              width: 7,
+                              height: 7,
+                              borderRadius: "50%",
+                              bgcolor: statusColor,
+                            }}
+                          />
+                          <Typography variant="caption" fontWeight={600} sx={{ color: statusColor }}>
+                            {getStatusLabel(drive.status)}
+                          </Typography>
+                        </Box>
                       </Box>
-                    </Tooltip>
 
-                    {/* Folder Path */}
-                    <Tooltip title={drive.sync_path} placement="bottom-start">
-                      <Box
-                        sx={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 0.75,
-                          mb: 1.5,
-                        }}
-                      >
-                        <FolderOpenRounded
-                          sx={{ fontSize: 16, color: "text.secondary" }}
-                        />
-                        <Link
-                          component="button"
-                          variant="caption"
-                          color="text.secondary"
-                          underline="hover"
-                          onClick={() => handleOpenFolder(drive.sync_path)}
-                          sx={{
-                            textAlign: "left",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {getFolderName(drive.sync_path)}
-                        </Link>
-                      </Box>
-                    </Tooltip>
-
-                    {/* Storage Usage */}
-                    {drive.capacity && (
-                      <Box sx={{ mb: 1 }}>
+                      {/* Site URL */}
+                      <Tooltip title={drive.remote_path} placement="bottom-start">
                         <Box
                           sx={{
                             display: "flex",
-                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: 0.75,
                             mb: 0.5,
                           }}
                         >
-                          <Typography variant="caption" color="text.secondary">
-                            {t("settings.storage")}
-                          </Typography>
-                          <Typography variant="caption" color="text.secondary">
-                            {drive.capacity.label}
-                          </Typography>
+                          <LanguageRounded
+                            sx={{ fontSize: 16, color: "text.secondary" }}
+                          />
+                          <Link
+                            component="button"
+                            variant="caption"
+                            color="text.secondary"
+                            underline="hover"
+                            onClick={() => handleOpenSite(drive.instance_url)}
+                            sx={{
+                              textAlign: "left",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {drive.instance_url}
+                          </Link>
                         </Box>
-                        <LinearProgress
-                          variant="determinate"
-                          value={
-                            drive.capacity.total > 0
-                              ? (drive.capacity.used / drive.capacity.total) * 100
-                              : 0
-                          }
-                          sx={{ height: 6, borderRadius: 1 }}
-                        />
-                      </Box>
+                      </Tooltip>
+
+                      {/* Folder Path */}
+                      <Tooltip title={drive.sync_path} placement="bottom-start">
+                        <Box
+                          sx={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 0.75,
+                            mb: 1.25,
+                          }}
+                        >
+                          <FolderOpenRounded
+                            sx={{ fontSize: 16, color: "text.secondary" }}
+                          />
+                          <Link
+                            component="button"
+                            variant="caption"
+                            color="text.secondary"
+                            underline="hover"
+                            onClick={() => handleOpenFolder(drive.sync_path)}
+                            sx={{
+                              textAlign: "left",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                              fontFamily: "monospace",
+                            }}
+                          >
+                            {getFolderName(drive.sync_path)}
+                          </Link>
+                        </Box>
+                      </Tooltip>
+
+                      {/* Storage Usage */}
+                      {drive.capacity && (
+                        <Box sx={{ mb: 0.5 }}>
+                          <Box
+                            sx={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              mb: 0.5,
+                            }}
+                          >
+                            <Typography variant="caption" color="text.secondary">
+                              {t("settings.storage")} ({pct}%)
+                            </Typography>
+                            <Typography variant="caption" color="text.secondary" sx={{ fontVariantNumeric: "tabular-nums" }}>
+                              {drive.capacity.label}
+                            </Typography>
+                          </Box>
+                          <LinearProgress
+                            variant="determinate"
+                            color={barColor}
+                            value={pct}
+                            sx={{ height: 6 }}
+                          />
+                        </Box>
+                      )}
+                    </Box>
+                  </Box>
+
+                  {/* Action Footer */}
+                  <Divider sx={{ my: 1.75, mx: -2 }} />
+                  <Box
+                    sx={{
+                      display: "flex",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: 1,
+                    }}
+                  >
+                    {drive.status === "credential_expired" && (
+                      <SecondaryButton
+                        size="small"
+                        startIcon={<RefreshRounded />}
+                        onClick={() => handleReauthorize(drive)}
+                      >
+                        {t("settings.reauthorize")}
+                      </SecondaryButton>
                     )}
 
+                    {drive.status === "event_push_lost" && (
+                      <SecondaryButton
+                        size="small"
+                        startIcon={<SyncRounded />}
+                        onClick={() => handleReconnect(drive)}
+                      >
+                        {t("settings.reconnect")}
+                      </SecondaryButton>
+                    )}
+
+                    <SecondaryButton
+                      size="small"
+                      startIcon={<FolderOpenRounded />}
+                      onClick={() => handleOpenFolder(drive.sync_path)}
+                    >
+                      {t("settings.openFolder", "Open folder")}
+                    </SecondaryButton>
+
+                    <SecondaryButton
+                      size="small"
+                      startIcon={<CloudSyncRounded />}
+                      onClick={handleSyncNow}
+                    >
+                      {t("popup.syncNow", "Sync now")}
+                    </SecondaryButton>
+
+                    <SecondaryButton
+                      size="small"
+                      startIcon={<FilterListRounded />}
+                      onClick={() => handleEditIgnorePatterns(drive.id)}
+                    >
+                      {t("settings.ignorePatterns")}
+                    </SecondaryButton>
+
+                    <Box sx={{ flex: 1 }} />
+
+                    <SecondaryErrorButton
+                      size="small"
+                      color="error"
+                      startIcon={<DeleteOutlineRounded />}
+                      onClick={() => handleDelete(drive.id, drive.name)}
+                    >
+                      {t("settings.deleteDrive")}
+                    </SecondaryErrorButton>
                   </Box>
-                </Box>
-
-                {/* Action Footer */}
-                <Divider sx={{ my: 2, mx: -2 }} />
-                <Box
-                  sx={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 1,
-                  }}
-                >
-                  {drive.status === "credential_expired" && (
-                    <SecondaryButton
-                      size="small"
-                      startIcon={<RefreshRounded />}
-                      onClick={() => handleReauthorize(drive)}
-                    >
-                      {t("settings.reauthorize")}
-                    </SecondaryButton>
-                  )}
-
-                  {drive.status === "event_push_lost" && (
-                    <SecondaryButton
-                      size="small"
-                      startIcon={<SyncRounded />}
-                      onClick={() => handleReconnect(drive)}
-                    >
-                      {t("settings.reconnect")}
-                    </SecondaryButton>
-                  )}
-
-                  <SecondaryButton
-                    size="small"
-                    startIcon={<FilterListRounded />}
-                    onClick={() => handleEditIgnorePatterns(drive.id)}
-                  >
-                    {t("settings.ignorePatterns")}
-                  </SecondaryButton>
-
-                  <Box sx={{ flex: 1 }} />
-
-                  <SecondaryErrorButton
-                    size="small"
-                    color="error"
-                    startIcon={<DeleteOutlineRounded />}
-                    onClick={() => handleDelete(drive.id, drive.name)}
-                  >
-                    {t("settings.deleteDrive")}
-                  </SecondaryErrorButton>
-                </Box>
-              </CardContent>
-            </Card>
-          ))}
+                </CardContent>
+              </Card>
+            );
+          })}
         </Stack>
       )}
 

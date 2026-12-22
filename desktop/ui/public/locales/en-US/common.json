@@ -46,7 +46,14 @@
       "stateMismatch": "Authentication failed: state mismatch. Please try again.",
       "addDriveFailed": "Failed to add drive: {{message}}",
       "userIdMismatch": "The account used for reauthorization does not match the original drive owner. Please sign in with the same account."
-    }
+    },
+    "stepServer": "Server",
+    "stepSignIn": "Sign in",
+    "stepFolder": "Folder",
+    "copyDiagnostic": "Copy diagnostic",
+    "copiedDiagnostic": "Copied",
+    "diagStage": "Stage",
+    "diagEndpoint": "Endpoint"
   },
   "popup": {
     "allDrives": "All",
@@ -72,7 +79,17 @@
     "justNow": "Just now",
     "minutesAgo": "{{count}}m ago",
     "hoursAgo": "{{count}}h ago",
-    "daysAgo": "{{count}}d ago"
+    "daysAgo": "{{count}}d ago",
+    "syncNow": "Sync now",
+    "close": "Close",
+    "connected": "Connected",
+    "offlineShort": "Offline",
+    "offline": "Offline - will sync when reconnected",
+    "syncingPill": "Syncing {{count}}",
+    "conflictPill": "{{count}} conflict(s)",
+    "openFolderShort": "Open",
+    "upload": "Upload",
+    "download": "Download"
   },
   "settings": {
     "title": "Settings",
@@ -127,7 +144,16 @@
       "eventPushLost": "Real time event push lost",
       "shellIntegrationDegraded": "File manager integration degraded",
       "credentialExpired": "Credential Expired"
-    }
+    },
+    "drivesSubtitle": "Manage connected servers, sync modes, and OS file manager integration.",
+    "generalSubtitle": "Launch behavior, notifications, language, and diagnostic logging.",
+    "aboutSubtitle": "Version information, updates, and project links.",
+    "osIntegration": "{{os}} integration",
+    "backendReady": "ready",
+    "helperInstalled": "Installed",
+    "helperOptional": "Optional",
+    "modeOnDemand": "On-Demand",
+    "modeFull": "Full Sync"
   },
   "about": {
     "homepage": "Homepage",
@@ -233,7 +259,20 @@
   },
   "transfers": {
     "title": "Transfers",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "loading": "Loading transfers",
+    "kpiActive": "Active",
+    "idle": "Idle",
+    "needsAction": "Needs action",
+    "clear": "Clear",
+    "failedSummary": "{{done}} ok / {{fail}} failed",
+    "completedCount": "{{done}} completed",
+    "filterAll": "All",
+    "filterFailed": "Failed",
+    "filterCompleted": "Done",
+    "searchPlaceholder": "Filter files...",
+    "noFilterMatches": "No transfers match this filter",
+    "clearFilters": "Clear filters"
   },
   "update": {
     "title": "Software Update",

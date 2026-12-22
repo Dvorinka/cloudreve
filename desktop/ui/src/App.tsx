@@ -1,4 +1,4 @@
-import { Suspense, useMemo } from "react";
+import { lazy, Suspense, useMemo } from "react";
 import {
   ThemeProvider,
   CssBaseline,
@@ -7,20 +7,21 @@ import {
   useMediaQuery,
 } from "@mui/material";
 import { Routes, Route, HashRouter } from "react-router-dom";
-import Update from "./pages/Update";
-import Trash from "./pages/Trash";
-import Transfers from "./pages/Transfers";
-import Preview from "./pages/Preview";
 import "@fontsource/roboto/300.css";
 import "@fontsource/roboto/400.css";
 import "@fontsource/roboto/500.css";
 import "@fontsource/roboto/700.css";
 import "./i18n";
 import { createAppTheme } from "./theme";
-import AddDrive from "./pages/AddDrive";
 import Popup from "./pages/popup";
-import Settings from "./pages/settings";
-import Share from "./pages/Share";
+
+const AddDrive = lazy(() => import("./pages/AddDrive"));
+const Preview = lazy(() => import("./pages/Preview"));
+const Settings = lazy(() => import("./pages/settings"));
+const Share = lazy(() => import("./pages/Share"));
+const Transfers = lazy(() => import("./pages/Transfers"));
+const Trash = lazy(() => import("./pages/Trash"));
+const Update = lazy(() => import("./pages/Update"));
 
 function LoadingFallback() {
   return (

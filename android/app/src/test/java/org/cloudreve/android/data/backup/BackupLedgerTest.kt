@@ -82,4 +82,15 @@ class BackupLedgerTest {
         assertNull(ledger.findByHash("aaa")!!.error)
         assertTrue(ledger.inState(State.UPLOADED).single().sha256 == "aaa")
     }
+
+    @Test
+    fun `forgetByHash removes only the retried photo`() {
+        ledger.upsert(item("err1", mediaId = 1, state = State.REJECTED))
+        ledger.upsert(item("err2", mediaId = 2, state = State.REJECTED))
+        ledger.upsert(item("ok", mediaId = 3, state = State.UPLOADED))
+        assertEquals(1, ledger.forgetByHash("err1"))
+        assertNull(ledger.findByHash("err1"))
+        assertEquals(State.REJECTED, ledger.findByHash("err2")?.state)
+        assertEquals(State.UPLOADED, ledger.findByHash("ok")?.state)
+    }
 }

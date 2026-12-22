@@ -1,6 +1,7 @@
 package basic
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -93,4 +94,14 @@ func TestFilterCustomNavItems(t *testing.T) {
 		require.Equal(t, []int{1, 2}, items[1].GroupIDs)
 		require.Equal(t, []int{inventory.AnonymousGroupID}, items[2].GroupIDs)
 	})
+}
+
+func TestSiteConfigDesktopAppPromotionJSON(t *testing.T) {
+	enabledRaw, err := json.Marshal(SiteConfig{DesktopAppPromotion: true})
+	require.NoError(t, err)
+	require.Contains(t, string(enabledRaw), `"desktop_app_promotion":true`)
+
+	disabledRaw, err := json.Marshal(SiteConfig{DesktopAppPromotion: false})
+	require.NoError(t, err)
+	require.NotContains(t, string(disabledRaw), `"desktop_app_promotion"`)
 }

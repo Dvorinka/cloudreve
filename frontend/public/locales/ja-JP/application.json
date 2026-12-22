@@ -1118,7 +1118,7 @@
     "downloadOurApp": "アプリをダウンロードしてインストール：",
     "fillInEndpoint": "アプリを使用するには、下のQRコードをスキャンしてください（他のQRコードスキャンアプリは使用できません）。",
     "loginApp": "バインドが完了したら、クライアントを使用できます。QRコードによるバインドに問題がある場合は、ユーザー名とパスワードを手動で入力してログインすることもできます。",
-    "desktopApp": "Windows クライアント",
+    "desktopApp": "デスクトップクライアント",
     "desktopAppTitleLead": "Windows デスクトップクライアントを使用して ",
     "desktopAppTitleTrail": " に接続",
     "desktopAppDescription": "ローカルディスクのようにクラウドファイルに接続して管理できます。双方向同期、オフラインアクセスなどの機能をサポートしています。",

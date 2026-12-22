@@ -2361,3 +2361,154 @@ pub async fn show_preview_window_impl(app: &AppHandle, path: &std::path::Path) {
         }
     }
 }
+
+#[derive(serde::Serialize)]
+pub struct PlatformHelperStatus {
+    pub name: String,
+    pub installed: bool,
+    pub detail: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct PlatformIntegrationStatus {
+    pub os: String,
+    pub on_demand_backend: String,
+    pub on_demand_available: bool,
+    pub on_demand_detail: String,
+    pub helpers: Vec<PlatformHelperStatus>,
+}
+
+#[cfg(target_os = "linux")]
+fn command_exists(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths).any(|dir| {
+                let candidate = dir.join(name);
+                candidate.is_file()
+            })
+        })
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+pub async fn get_platform_integration_status() -> CommandResult<PlatformIntegrationStatus> {
+    #[cfg(target_os = "linux")]
+    {
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let dev_fuse = std::path::Path::new("/dev/fuse").exists();
+        let has_fusermount = command_exists("fusermount3") || command_exists("fusermount");
+        let on_demand_available = dev_fuse && has_fusermount;
+        let on_demand_detail = if on_demand_available {
+            "/dev/fuse and fusermount available".to_string()
+        } else if !dev_fuse {
+            "/dev/fuse missing; Full Sync available".to_string()
+        } else {
+            "fusermount3/fusermount not found on PATH".to_string()
+        };
+
+        let helper_installed = |rel_paths: &[&str]| -> bool {
+            home.as_ref()
+                .map(|h| rel_paths.iter().any(|p| h.join(p).exists()))
+                .unwrap_or(false)
+        };
+
+        let helpers = vec![
+            PlatformHelperStatus {
+                name: "Nautilus scripts".to_string(),
+                installed: helper_installed(&[
+                    ".local/share/nautilus/scripts/Cloudreve Share",
+                    ".local/share/nautilus/scripts/Cloudreve Preview",
+                ]),
+                detail: "~/.local/share/nautilus/scripts/".to_string(),
+            },
+            PlatformHelperStatus {
+                name: "Dolphin service menu".to_string(),
+                installed: helper_installed(&[
+                    ".local/share/kio/servicemenus/cloudreve-share.desktop",
+                    ".local/share/kservices5/ServiceMenus/cloudreve-share.desktop",
+                ]),
+                detail: "~/.local/share/kio/servicemenus/".to_string(),
+            },
+            PlatformHelperStatus {
+                name: "URL handler".to_string(),
+                installed: helper_installed(&[".local/share/applications/cloudreve.desktop"]),
+                detail: "cloudreve:// desktop entry".to_string(),
+            },
+        ];
+
+        Ok(PlatformIntegrationStatus {
+            os: "Linux".to_string(),
+            on_demand_backend: "FUSE".to_string(),
+            on_demand_available,
+            on_demand_detail,
+            helpers,
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let has_quick_action = home
+            .as_ref()
+            .and_then(|h| std::fs::read_dir(h.join("Library/Services")).ok())
+            .map(|entries| {
+                entries.filter_map(|e| e.ok()).any(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .to_lowercase()
+                        .contains("cloudreve")
+                })
+            })
+            .unwrap_or(false);
+        Ok(PlatformIntegrationStatus {
+            os: "macOS".to_string(),
+            on_demand_backend: "Full Sync".to_string(),
+            on_demand_available: false,
+            on_demand_detail: "Selected folders mirrored locally".to_string(),
+            helpers: vec![PlatformHelperStatus {
+                name: "Finder Quick Actions".to_string(),
+                installed: has_quick_action,
+                detail: "~/Library/Services".to_string(),
+            }],
+        })
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        Ok(PlatformIntegrationStatus {
+            os: "Windows".to_string(),
+            on_demand_backend: "CFAPI".to_string(),
+            on_demand_available: true,
+            on_demand_detail: "Windows Cloud Files API enabled".to_string(),
+            helpers: vec![
+                PlatformHelperStatus {
+                    name: "Explorer navigation".to_string(),
+                    installed: true,
+                    detail: "Registered sync root pane".to_string(),
+                },
+                PlatformHelperStatus {
+                    name: "Explorer context menu".to_string(),
+                    installed: true,
+                    detail: "Share, preview, and conflict actions".to_string(),
+                },
+            ],
+        })
+    }
+}
+
+#[cfg(test)]
+mod platform_integration_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn platform_integration_status_reports_os_and_helpers() {
+        let status = get_platform_integration_status()
+            .await
+            .expect("platform integration status should succeed");
+        assert!(!status.os.is_empty());
+        assert!(!status.on_demand_backend.is_empty());
+        assert!(!status.on_demand_detail.is_empty());
+        assert!(!status.helpers.is_empty());
+    }
+}

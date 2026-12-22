@@ -63,14 +63,14 @@ export function setRef<T>(val: T, ...refs: MutableRefList<T>): void {
 // desktop app window.
 const topCenterAnchor = { vertical: "top", horizontal: "center" } as const;
 
-export const copyToClipboard = (text: string) => {
-  if (navigator.clipboard) {
-    navigator.clipboard.writeText(text);
+export const copyToClipboard = async (text: string) => {
+  try {
+    await navigator.clipboard.writeText(text);
     enqueueSnackbar(i18next.t("setting.copied"), {
       action: DefaultCloseAction,
       anchorOrigin: topCenterAnchor,
     });
-  } else {
+  } catch {
     enqueueSnackbar(i18next.t("setting.pleaseManuallyCopy"), {
       variant: "warning",
       action: DefaultCloseAction,

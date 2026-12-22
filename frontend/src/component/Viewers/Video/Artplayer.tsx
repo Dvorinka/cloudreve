@@ -1,7 +1,6 @@
 import { Box, BoxProps } from "@mui/material";
 import { fileExtension } from "../../../util";
-import Artplayer from "artplayer";
-import Option from "artplayer/types/option";
+import Artplayer, { type Option } from "artplayer";
 import artplayerPluginChapter from "artplayer-plugin-chapter";
 import artplayerPluginHlsControl from "artplayer-plugin-hls-control";
 import { CrMaskedPrefix } from "./VideoViewer";
@@ -19,6 +18,14 @@ export interface PlayerProps extends BoxProps {
   getEntityUrl?: (url: string) => Promise<string>;
 }
 
+type DestroyablePlayer = { destroy: () => void };
+
+const destroyMedia = (player: unknown) => {
+  if (player && typeof player === "object" && "destroy" in player && typeof (player as DestroyablePlayer).destroy === "function") {
+    (player as DestroyablePlayer).destroy();
+  }
+};
+
 const playM3u8 =
   (
     urlTransform?: (url: string, isPlaylist?: boolean) => Promise<string>,
@@ -26,7 +33,7 @@ const playM3u8 =
   ) =>
   (video: HTMLVideoElement, url: string, art: Artplayer) => {
     if (Hls.isSupported()) {
-      if (art.hls) art.hls.destroy();
+      destroyMedia(art.hls);
       const hls = new Hls({
         fLoader: class extends (Hls.DefaultConfig.loader as {
           new (config: HlsConfig): InstanceType<typeof Hls.DefaultConfig.loader>;
@@ -102,7 +109,7 @@ const playM3u8 =
 
 const playFlv = (video: HTMLVideoElement, url: string, art: Artplayer) => {
   if (mpegts.isSupported()) {
-    if (art.flv) art.flv.destroy();
+    destroyMedia(art.flv);
     const flv = mpegts.createPlayer(
       {
         type: "flv",
@@ -138,7 +145,7 @@ const hookMediaDestroy = (art: Artplayer, key: "hls" | "flv") => {
   flags.add(key);
   art.on("destroy", () => {
     try {
-      art[key]?.destroy();
+      destroyMedia(art[key]);
     } catch (e) {
       console.warn(`Failed to destroy ${key} player:`, e);
     }

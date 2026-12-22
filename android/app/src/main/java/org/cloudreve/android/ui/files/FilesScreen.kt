@@ -115,6 +115,7 @@ fun FilesScreen(
     /** Folder the search was opened from (scope chip), null when opened at root/home. */
     var searchOpenedFrom by remember { mutableStateOf<String?>(null) }
     var favoritesOpen by remember { mutableStateOf(false) }
+    var syncOpen by remember { mutableStateOf(false) }
     val searchFocus = remember { FocusRequester() }
 
     val inSearch = state.searchQuery != null
@@ -286,6 +287,7 @@ fun FilesScreen(
                     onSelect = { state.files.firstOrNull()?.let { viewModel.toggleSelected(it) } },
                     onRefresh = { viewModel.refresh() },
                     onFavorites = { favoritesOpen = true },
+                    onSyncActivity = { syncOpen = true },
                     onSettings = onOpenSettings,
                 )
             } }
@@ -308,7 +310,7 @@ fun FilesScreen(
                 }
             }
         },
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { if (!favoritesOpen && !syncOpen) SnackbarHost(snackbar) },
     ) { padding ->
         // Spin the pull indicator only for a pull the user made; initial and
         // background loads have their own, quieter indicators.
@@ -352,6 +354,7 @@ fun FilesScreen(
                     viewModel = viewModel,
                     onSearch = { openSearch() },
                     onOpenSettings = onOpenSettings,
+                    onOpenSyncActivity = { syncOpen = true },
                     onOpenFile = { openFile(it) },
                     onOpenMyFiles = { viewModel.openMyFiles() },
                     onOpenRecent = { viewModel.openCategory(Category.RECENT) },
@@ -608,7 +611,35 @@ fun FilesScreen(
             onBack = { favoritesOpen = false },
             onOpen = { entry -> openWithSystem(context, File(entry.localFile)) },
             onRefresh = { entry -> viewModel.refreshFavorite(context, entry) },
+            onRefreshAll = { viewModel.refreshAllFavorites(context) },
             onRemove = { entry -> viewModel.removeFavorite(entry) },
+            snackbarHostState = snackbar,
+        )
+    }
+
+    AnimatedVisibility(
+        visible = syncOpen,
+        enter = slideInHorizontally(tween(260)) { it / 3 } + fadeIn(tween(200)),
+        exit = slideOutHorizontally(tween(200)) { it / 3 } + fadeOut(tween(160)),
+    ) {
+        SyncActivityScreen(
+            state = state,
+            onBack = { syncOpen = false },
+            onSyncAll = { viewModel.syncAllNow(context) },
+            onCancelUpload = { id -> viewModel.cancelUpload(id) },
+            onBackUpNow = { viewModel.backUpNow(context) },
+            onRetryAllBackups = { viewModel.retryFailedBackups(context) },
+            onRetryBackupItem = { sha -> viewModel.retryBackupItem(context, sha) },
+            onSyncFolderNow = { viewModel.syncFolderNow(context) },
+            onOpenFolder = { uri ->
+                syncOpen = false
+                viewModel.openFolder(uri)
+            },
+            onOpenSettings = {
+                syncOpen = false
+                onOpenSettings()
+            },
+            snackbarHostState = snackbar,
         )
     }
 }

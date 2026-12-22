@@ -1,10 +1,14 @@
 import {
+  alpha,
   Box,
+  IconButton,
   LinearProgress,
   Link,
   ListItem,
   ListItemIcon,
   ListItemText,
+  Stack,
+  Tooltip,
   Typography,
 } from "@mui/material";
 import {
@@ -12,13 +16,14 @@ import {
   Error as ErrorIcon,
   CloudUpload as UploadIcon,
   CloudDownload as DownloadIcon,
+  FolderOpen as FolderOpenIcon,
 } from "@mui/icons-material";
 import { invoke } from "@tauri-apps/api/core";
 import TimeAgo from "react-timeago";
 import { useTranslation } from "react-i18next";
 import type { ReactNode } from "react";
 import type { TaskWithProgress, TaskRecord } from "./types";
-import { formatBytes, getFileName, getParentFolderName } from "./utils";
+import { formatBytes, formatEta, getFileName, getParentFolderName } from "./utils";
 import FileIcon from "./FileIcon";
 
 interface TaskItemProps {
@@ -78,10 +83,14 @@ export default function TaskItem({ task, isActive = false, action }: TaskItemPro
 
   const getSecondaryText = () => {
     if (isActive && liveProgress) {
+      const kindLabel = isUpload ? t("popup.upload", "Upload") : t("popup.download", "Download");
       const processed = formatBytes(liveProgress.processed_bytes ?? 0);
       const total = formatBytes(liveProgress.total_bytes ?? 0);
       const speed = formatBytes(liveProgress.speed_bytes_per_sec);
-      return `${processed} / ${total} - ${speed}/s`;
+      const eta = formatEta(liveProgress.eta_seconds);
+      return eta
+        ? `${kindLabel} - ${processed} / ${total} - ${speed}/s - ${eta}`
+        : `${kindLabel} - ${processed} / ${total} - ${speed}/s`;
     }
     if (isActive) {
       return task.status === "Pending"
@@ -93,15 +102,31 @@ export default function TaskItem({ task, isActive = false, action }: TaskItemPro
 
   const statusBadge = getStatusBadge();
   const secondaryText = getSecondaryText();
+  const pct = Math.max(0, Math.min(100, Math.round(progress * 100)));
 
   return (
     <ListItem
-      secondaryAction={action}
+      secondaryAction={
+        <Stack direction="row" spacing={0.25} alignItems="center">
+          <Tooltip title={t("settings.openFolder", "Open folder")}>
+            <IconButton size="small" onClick={handleShowInExplorer} aria-label={t("settings.openFolder", "Open folder")}>
+              <FolderOpenIcon fontSize="small" />
+            </IconButton>
+          </Tooltip>
+          {action}
+        </Stack>
+      }
       sx={{
         px: 2,
         py: 1,
+        pr: action ? 10 : 6,
+        bgcolor: isFailed ? (theme) => alpha(theme.palette.error.main, theme.palette.mode === "dark" ? 0.1 : 0.05) : "transparent",
+        borderLeft: 3,
+        borderColor: isFailed ? "error.main" : isActive ? "primary.main" : "transparent",
         "&:hover": {
-          bgcolor: "action.hover",
+          bgcolor: isFailed
+            ? (theme) => alpha(theme.palette.error.main, theme.palette.mode === "dark" ? 0.14 : 0.08)
+            : "action.hover",
         },
       }}
     >
@@ -129,10 +154,22 @@ export default function TaskItem({ task, isActive = false, action }: TaskItemPro
         </Box>
       </ListItemIcon>
       <ListItemText
+        disableTypography
         primary={
-          <Typography variant="body2" noWrap sx={{ fontWeight: 500 }}>
-            {fileName}
-          </Typography>
+          <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
+            <Typography variant="body2" noWrap sx={{ fontWeight: 500, flex: 1, minWidth: 0 }}>
+              {fileName}
+            </Typography>
+            {isActive && (
+              <Typography
+                variant="caption"
+                color="primary.main"
+                sx={{ fontWeight: 600, fontVariantNumeric: "tabular-nums", flexShrink: 0 }}
+              >
+                {pct}%
+              </Typography>
+            )}
+          </Stack>
         }
         secondary={
           <Box>
@@ -141,7 +178,12 @@ export default function TaskItem({ task, isActive = false, action }: TaskItemPro
                 {task.error}
               </Typography>
             ) : (
-              <Typography variant="caption" color="text.secondary" component="span">
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                component="span"
+                sx={{ fontVariantNumeric: "tabular-nums" }}
+              >
                 {secondaryText ?? (
                   <TimeAgo
                     date={task.updated_at * 1000}
@@ -160,9 +202,7 @@ export default function TaskItem({ task, isActive = false, action }: TaskItemPro
                   variant="caption"
                   color="text.secondary"
                   onClick={handleShowInExplorer}
-                  underline="always"
-                  sx={{
-                  }}
+                  underline="hover"
                 >
                   {parentFolderName}
                 </Link>
@@ -171,8 +211,8 @@ export default function TaskItem({ task, isActive = false, action }: TaskItemPro
             {isActive && (
               <LinearProgress
                 variant="determinate"
-                value={progress * 100}
-                sx={{ mt: 0.5, height: 4, borderRadius: 2 }}
+                value={pct}
+                sx={{ mt: 0.75, height: 5 }}
               />
             )}
           </Box>

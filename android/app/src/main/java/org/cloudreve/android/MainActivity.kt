@@ -145,6 +145,8 @@ private class AppViewModelFactory(private val app: CloudreveApp) : ViewModelProv
                 app.backupStats,
                 app.cameraUploadSettings,
                 app.backupLedger,
+                syncFolderSettings = app.syncFolderSettings,
+                sessionManager = app.sessionManager,
                 onSessionExpired = { app.sessionManager.clearSession() },
             ) as T
         else -> throw IllegalArgumentException("Unknown ViewModel ${modelClass.name}")

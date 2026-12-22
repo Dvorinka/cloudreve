@@ -1181,7 +1181,7 @@
     "downloadOurApp": "Unsere App herunterladen und installieren:",
     "fillInEndpoint": "QR-Code unten mit der App scannen (andere Scan-Apps sind ungültig):",
     "loginApp": "Bindung abgeschlossen, Sie können den Client jetzt verwenden. Wenn beim QR-Code-Scannen Probleme auftreten, können Sie auch versuchen, Benutzername und Passwort manuell einzugeben.",
-    "desktopApp": "Windows-Client",
+    "desktopApp": "Desktop-Client",
     "desktopAppTitleLead": "Verbinden Sie sich mit ",
     "desktopAppTitleTrail": " über den Windows-Desktop-Client",
     "desktopAppDescription": "Verbinden und verwalten Sie Ihre Cloud-Dateien wie ein lokales Laufwerk, mit bidirektionaler Synchronisierung, Offline-Zugriff und mehr.",

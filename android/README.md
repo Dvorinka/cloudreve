@@ -55,10 +55,9 @@ present"); building works on 24, running tests needs 17 or 21.
   watermark; once a day the run checks every UPLOADED row is still on the
   server and flags the rest as MISSING for the user to re-upload. Network
   errors retry the run; only verdicts about one file mark it REJECTED.
-- Offline favorites: "Keep offline" in a file's menu downloads to
-  `filesDir/offline/` and registers the entry (DataStore JSON);
-  star icon in the top bar opens the offline list — open via
-  FileProvider, re-download to refresh, remove to delete
+- Offline favorites use "Keep offline" to save a copy on the device.
+  Open Offline files to view, refresh, remove, or share a copy through
+  the Android Sharesheet.
 - DocumentsProvider: the whole tree appears in the system Files app /
   SAF pickers — browse, open (cached download), thumbnails, rename,
   delete, and search all proxy to `api/v4`
