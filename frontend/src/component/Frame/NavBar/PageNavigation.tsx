@@ -258,6 +258,7 @@ AdminPageNavigation.displayName = "AdminPageNavigation";
 
 const PageNavigation = () => {
   const appPromotionEnabled = useAppSelector((state) => state.siteConfig.basic.config.app_promotion);
+  const desktopPromotionEnabled = useAppSelector((state) => state.siteConfig.basic.config.desktop_app_promotion);
   const shopNavEnabled = useAppSelector((state) => state.siteConfig.basic.config.shop_nav !== false);
   const user = SessionManager.currentLoginOrNull();
   const isAdmin = useMemo(() => {
@@ -267,8 +268,8 @@ const PageNavigation = () => {
     return GroupBS(user?.user).enabled(GroupPermission.remote_download);
   }, [user?.user?.group?.permission]);
   const connectEnabled = useMemo(() => {
-    return GroupBS(user?.user).enabled(GroupPermission.webdav) || appPromotionEnabled;
-  }, [user?.user?.group?.permission, appPromotionEnabled]);
+    return GroupBS(user?.user).enabled(GroupPermission.webdav) || appPromotionEnabled || desktopPromotionEnabled;
+  }, [user?.user?.group?.permission, appPromotionEnabled, desktopPromotionEnabled]);
   const isLogin = !!user;
   const customNavItems = useAppSelector((state) => state.siteConfig.basic.config.custom_nav_items);
 

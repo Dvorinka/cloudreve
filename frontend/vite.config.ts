@@ -6,7 +6,7 @@ import { defineConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 import { viteStaticCopy } from "vite-plugin-static-copy";
 
-const backend = "http://localhost:5212";
+const backend = process.env.CLOUDREVE_DEV_BACKEND || "http://localhost:5212";
 const backendProxyOption = { target: backend, headers: { host: new URL(backend).host } };
 
 // https://vitejs.dev/config/
@@ -104,6 +104,10 @@ export default defineConfig({
   ],
   define: {
     __ASSETS_VERSION__: JSON.stringify(process.env.npm_package_version),
+  },
+  optimizeDeps: {
+    // The standalone PDF viewer imports static assets copied by Vite.
+    entries: ["index.html"],
   },
   resolve: {
     // mui-one-time-password-input nests its own @emotion/react; without

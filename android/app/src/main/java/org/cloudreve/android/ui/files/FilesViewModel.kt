@@ -19,10 +19,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
+import org.cloudreve.android.api.CapacityResponse
 import org.cloudreve.android.api.FileObject
 import org.cloudreve.android.data.ApiException
 import org.cloudreve.android.data.BackupStats
 import org.cloudreve.android.data.CameraUploadSettings
+import org.cloudreve.android.data.SessionManager
+import org.cloudreve.android.data.SyncFolderSettings
 import org.cloudreve.android.data.backup.BackupLedger
 import org.cloudreve.android.data.FavoriteEntry
 import org.cloudreve.android.data.FavoritesStore
@@ -35,6 +38,7 @@ import org.cloudreve.android.data.ViewSettings
 import org.cloudreve.android.util.CrUri
 import org.cloudreve.android.work.BackgroundSync
 import org.cloudreve.android.work.CameraUploadWorker
+import org.cloudreve.android.work.SyncFolderWorker
 import org.cloudreve.android.work.UploadStatus
 import org.cloudreve.android.work.UploadWorker
 import java.io.File
@@ -87,6 +91,14 @@ data class FilesUiState(
     val backgroundSyncs: List<BackgroundSync.Status> = emptyList(),
     /** Photo backup standing; null while off, unpermitted or not yet computed. */
     val backupStats: BackupStats.Stats? = null,
+    /** Rejected or missing photo backup items shown in the Sync & Activity center. */
+    val backupIssues: List<BackupLedger.Item> = emptyList(),
+    /** Account storage capacity for the Home storage card. */
+    val capacity: CapacityResponse? = null,
+    /** Connected server host (for subtle display on Home and Sync & Activity). */
+    val serverHost: String = "",
+    /** Current SAF folder sync settings snapshot. */
+    val syncFolder: SyncFolderSettings.Snapshot? = null,
     /** Files being fetched for open/download: path to fraction (null = size unknown). */
     val downloading: Map<String, Float?> = emptyMap(),
     /** Non-null while the search UI is open (even with an empty query). */
@@ -141,6 +153,8 @@ class FilesViewModel(
     private val backupStats: BackupStats,
     private val cameraSettings: CameraUploadSettings,
     private val backupLedger: BackupLedger,
+    private val syncFolderSettings: SyncFolderSettings? = null,
+    private val sessionManager: SessionManager? = null,
     /** Invoked when the server no longer accepts our session; the caller returns to login. */
     private val onSessionExpired: suspend () -> Unit,
 ) : ViewModel() {
@@ -169,9 +183,27 @@ class FilesViewModel(
     init {
         loadRecent()
         loadBackupStats()
+        loadCapacity()
         observeUploads()
         // Settings toggles (enable, include videos, folder) change the numbers.
         viewModelScope.launch { cameraSettings.snapshot.collect { loadBackupStats() } }
+        syncFolderSettings?.let { settings ->
+            viewModelScope.launch {
+                settings.snapshot.collect { snap ->
+                    _state.value = _state.value.copy(syncFolder = snap)
+                }
+            }
+        }
+        sessionManager?.let { session ->
+            viewModelScope.launch {
+                session.serverUrl.collect { url ->
+                    val host = runCatching { java.net.URI(url).host }.getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: url.removePrefix("https://").removePrefix("http://").trimEnd('/')
+                    _state.value = _state.value.copy(serverHost = host)
+                }
+            }
+        }
         viewModelScope.launch {
             favorites.entries.collect { list ->
                 _state.value = _state.value.copy(favorites = list)
@@ -305,6 +337,7 @@ class FilesViewModel(
         _state.value = _state.value.copy(home = true, currentUri = CrUri.MY_PREFIX, selected = emptySet())
         loadRecent()
         loadBackupStats()
+        loadCapacity()
     }
 
     /**
@@ -356,7 +389,87 @@ class FilesViewModel(
     fun loadBackupStats() {
         viewModelScope.launch {
             val stats = runCatching { backupStats.compute() }.getOrNull()
-            _state.value = _state.value.copy(backupStats = stats)
+            val issues = withContext(Dispatchers.IO) {
+                runCatching {
+                    (backupLedger.inState(BackupLedger.State.REJECTED) +
+                        backupLedger.inState(BackupLedger.State.MISSING))
+                        .sortedByDescending { it.capturedAt }
+                        .take(25)
+                }.getOrDefault(emptyList())
+            }
+            _state.value = _state.value.copy(backupStats = stats, backupIssues = issues)
+        }
+    }
+
+    fun loadCapacity() {
+        viewModelScope.launch {
+            val cap = runCatching { repo.capacity() }.getOrNull()
+            if (cap != null) _state.value = _state.value.copy(capacity = cap)
+        }
+    }
+
+    /** Retries a single rejected or missing photo backup entry. */
+    fun retryBackupItem(context: Context, sha256: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { backupLedger.forgetByHash(sha256) }
+            kickBackup(context)
+            loadBackupStats()
+            _state.value = _state.value.copy(snackbar = UiMessage("Queued photo for retry"))
+        }
+    }
+
+    /** Triggers an immediate run of folder sync when configured and enabled. */
+    fun syncFolderNow(context: Context) {
+        val snap = _state.value.syncFolder ?: return
+        if (!snap.enabled || snap.treeUri == null) return
+        SyncFolderWorker.syncNow(context, snap.wifiOnly)
+        _state.value = _state.value.copy(snackbar = UiMessage("Folder sync queued"))
+    }
+
+    /** Triggers camera backup and folder sync if either is enabled. */
+    fun syncAllNow(context: Context) {
+        viewModelScope.launch {
+            val cam = cameraSettings.snapshotNow()
+            val folder = _state.value.syncFolder
+            var kicked = 0
+            if (cam.enabled) {
+                kickBackup(context)
+                kicked++
+            }
+            if (folder?.enabled == true && folder.treeUri != null) {
+                SyncFolderWorker.syncNow(context, folder.wifiOnly)
+                kicked++
+            }
+            loadCapacity()
+            loadBackupStats()
+            _state.value = _state.value.copy(
+                snackbar = UiMessage(
+                    if (kicked > 0) "Sync started" else "Storage status refreshed"
+                )
+            )
+        }
+    }
+
+    /** Refreshes every offline favorite sequentially without dropping existing copies on failure. */
+    fun refreshAllFavorites(context: Context) {
+        val entries = _state.value.favorites
+        if (entries.isEmpty()) return
+        viewModelScope.launch {
+            var ok = 0
+            var fail = 0
+            for (entry in entries) {
+                runCatching {
+                    val url = repo.downloadUrl(entry.path)
+                    repo.downloadToFile(url, File(entry.localFile)) { _, _ -> }
+                    favorites.put(entry.copy(savedAt = System.currentTimeMillis()))
+                }.onSuccess { ok++ }.onFailure { fail++ }
+            }
+            _state.value = _state.value.copy(
+                snackbar = UiMessage(
+                    if (fail == 0) "Updated $ok offline file${if (ok == 1) "" else "s"}"
+                    else "Updated $ok, $fail failed"
+                )
+            )
         }
     }
 

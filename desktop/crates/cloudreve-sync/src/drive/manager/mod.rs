@@ -6,7 +6,7 @@ pub use types::*;
 
 use crate::config::{tighten_private, write_private};
 use crate::drive::commands::ManagerCommand;
-use crate::drive::mounts::{Credentials, DriveConfig, Mount};
+use crate::drive::mounts::{Credentials, DriveConfig, DriveSyncMode, Mount};
 use crate::inventory::InventoryDb;
 use crate::tasks::TaskProgress;
 use crate::EventBroadcaster;
@@ -713,6 +713,10 @@ impl DriveManager {
                 raw_icon_path: config.raw_icon_path.clone(),
                 enabled: config.enabled,
                 user_id: config.user_id.clone(),
+                sync_mode: match config.sync_mode {
+                    DriveSyncMode::OnDemand => "on_demand".to_string(),
+                    DriveSyncMode::Full => "full".to_string(),
+                },
                 status,
                 capacity,
             });

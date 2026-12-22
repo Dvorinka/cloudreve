@@ -132,6 +132,10 @@ class BackupLedger(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
     /** Forget a whole state so the next scan treats those photos as new again. */
     fun forget(state: State): Int = writableDatabase.delete("items", "state = ?", arrayOf(state.name))
 
+    /** Forget a single photo by content hash so the next backup run retries it. */
+    fun forgetByHash(sha256: String): Int =
+        writableDatabase.delete("items", "sha256 = ?", arrayOf(sha256))
+
     private fun Item.values() = ContentValues().apply {
         put("sha256", sha256)
         put("media_id", mediaId)

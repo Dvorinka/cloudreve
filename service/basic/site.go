@@ -288,6 +288,7 @@ func (s *GetSettingService) GetSiteConfig(c *gin.Context) (*SiteConfig, error) {
 		CapSiteKey:                 capCaptcha.SiteKey,
 		CapAssetServer:             capCaptcha.AssetServer,
 		AppPromotion:               appSetting.Promotion,
+		DesktopAppPromotion:        appSetting.DesktopPromotion,
 		ShopNav:                    settings.ShopNavEnabled(c),
 		CustomNavItems:             customNavItems,
 		CustomHTML:                 customHTML,

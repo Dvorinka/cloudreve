@@ -1112,7 +1112,7 @@
     "downloadOurApp": "Pobierz naszą aplikację:",
     "fillInEndpoint": "Zeskanuj poniższy kod QR naszą aplikacją (NIE używaj innej aplikacji do skanowania):",
     "loginApp": "Możesz teraz zacząć używać aplikacji. Jeśli napotkasz problemy z kodem QR, możesz również spróbować ręcznie wprowadzić nazwę użytkownika i hasło, aby się zalogować.",
-    "desktopApp": "Klient Windows",
+    "desktopApp": "Aplikacja komputerowa",
     "desktopAppTitleLead": "Połącz się z ",
     "desktopAppTitleTrail": " za pomocą klienta desktopowego Windows",
     "desktopAppDescription": "Połącz się i zarządzaj plikami w chmurze jak dyskiem lokalnym, z dwukierunkową synchronizacją, dostępem offline i nie tylko.",

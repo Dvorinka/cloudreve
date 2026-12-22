@@ -357,7 +357,10 @@ export default function Share() {
   // event shows up immediately.
   useEffect(() => {
     if (tab === "history" && existing?.id) {
-      loadHistory(1, false);
+      const timer = window.setTimeout(() => {
+        void loadHistory(1, false);
+      }, 0);
+      return () => window.clearTimeout(timer);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, existing?.id]);

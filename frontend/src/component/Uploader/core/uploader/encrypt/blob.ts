@@ -55,7 +55,7 @@ export class EncryptedBlob implements Blob {
   /**
    * Converts hex string or base64 string to Uint8Array
    */
-  private stringToUint8Array(str: string, encoding: "hex" | "base64" = "base64"): Uint8Array {
+  private stringToUint8Array(str: string, encoding: "hex" | "base64" = "base64"): Uint8Array<ArrayBuffer> {
     if (encoding === "hex") {
       // Remove any whitespace or separators
       const cleaned = str.replace(/[^0-9a-fA-F]/g, "");
@@ -80,9 +80,10 @@ export class EncryptedBlob implements Blob {
   /**
    * Increment a counter (Uint8Array) by a given number of blocks
    */
-  private incrementCounter(counter: Uint8Array, blocks: number): Uint8Array {
+  private incrementCounter(counter: Uint8Array, blocks: number): Uint8Array<ArrayBuffer> {
     // Create a copy to avoid modifying the original counter
-    const result = new Uint8Array(counter);
+    const result = new Uint8Array(new ArrayBuffer(counter.length));
+    result.set(counter);
 
     // AES-CTR uses big-endian counter increment
     // Start from the least significant byte (rightmost) and work backwards
@@ -125,7 +126,7 @@ export class EncryptedBlob implements Blob {
     const iv = this.stringToUint8Array(this.metadata.iv);
 
     // Create counter value (16 bytes IV) and apply offset for sliced blobs
-    let counter = new Uint8Array(16);
+    let counter = new Uint8Array(new ArrayBuffer(16));
     counter.set(iv.slice(0, 16));
 
     // Apply counter offset based on byte position (each block is 16 bytes)
@@ -157,7 +158,7 @@ export class EncryptedBlob implements Blob {
           // We're starting mid-block. Need to encrypt the partial block correctly.
           // Pad to 16 bytes, encrypt, then extract only the bytes we need
           const partialBlockSize = Math.min(16 - offsetInBlock, chunkData.byteLength);
-          const paddedBlock = new Uint8Array(16);
+          const paddedBlock = new Uint8Array(new ArrayBuffer(16));
           paddedBlock.set(chunkData.slice(0, partialBlockSize), offsetInBlock);
 
           const encryptedBlock = await crypto.subtle.encrypt(
@@ -175,7 +176,8 @@ export class EncryptedBlob implements Blob {
 
           // Process remaining bytes if any
           if (partialBlockSize < chunkData.byteLength) {
-            const remaining = chunkData.slice(partialBlockSize);
+            const remaining = new Uint8Array(new ArrayBuffer(chunkData.byteLength - partialBlockSize));
+            remaining.set(chunkData.subarray(partialBlockSize));
             const encryptedRemaining = await crypto.subtle.encrypt(
               { name: "AES-CTR", counter, length: 128 },
               cryptoKey,
@@ -295,7 +297,7 @@ export class EncryptedBlob implements Blob {
   /**
    * Returns encrypted data as Uint8Array (required by Blob interface)
    */
-  async bytes(): Promise<Uint8Array> {
+  async bytes(): Promise<Uint8Array<ArrayBuffer>> {
     const buffer = await this.arrayBuffer();
     return new Uint8Array(buffer);
   }

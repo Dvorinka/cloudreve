@@ -104,6 +104,30 @@ export const applyThemeWithOverrides = (themeConfig: ThemeOptions): ThemeOptions
           },
         },
       },
+      MuiChip: {
+        styleOverrides: {
+          root: {
+            fontWeight: 500,
+          },
+        },
+      },
+      MuiLinearProgress: {
+        styleOverrides: {
+          root: {
+            borderRadius: 999,
+          },
+          bar: {
+            borderRadius: 999,
+          },
+        },
+      },
+      MuiCard: {
+        styleOverrides: {
+          root: {
+            borderRadius: 12,
+          },
+        },
+      },
       MuiFilledInput: {
         styleOverrides: {
           root: {
@@ -129,12 +153,13 @@ export const createAppTheme = (mode: "light" | "dark" = "light") => {
       // Explicit surfaces keep text readable in both modes instead of
       // relying on MUI's mode-derived greys, which wash out on dark.
       background: {
-        default: isDark ? "#121212" : "#fafafa",
-        paper: isDark ? "#1e1e1e" : "#ffffff",
+        default: isDark ? "#0f1115" : "#f6f8fb",
+        paper: isDark ? "#171a21" : "#ffffff",
       },
+      divider: isDark ? "rgba(255, 255, 255, 0.09)" : "rgba(15, 23, 42, 0.09)",
       text: {
-        primary: isDark ? "#e8e8e8" : "#1c1c1c",
-        secondary: isDark ? "#a3a3a3" : "#616161",
+        primary: isDark ? "#eef1f6" : "#151922",
+        secondary: isDark ? "#9aa3b2" : "#5a6475",
       },
       // Cloudreve brand: the icon's azure #056FEE with cyan #02C0FA accents.
       // Dark mode lifts the primary toward the cyan end so buttons keep
