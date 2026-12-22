@@ -11,7 +11,7 @@
     "vitepress-plugin-tabs": "^0.9.0"
   },
   "overrides": {
-    "vite": "6.4.4",
+    "vite": "6.4.6",
     "source-map-js": "1.2.2",
     "rollup": "4.59.0",
     "postcss": "8.5.18",
