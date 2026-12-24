@@ -431,7 +431,7 @@ impl<'a> DownloadTask<'a> {
         tracker: Arc<DownloadProgressTracker>,
         reporter: &InMemoryDownloadProgressReporter,
     ) -> Result<()> {
-        let client = reqwest::Client::new();
+        let client = crate::utils::http::bounded_download_client();
         let response = client
             .get(url)
             .send()

@@ -134,14 +134,17 @@ impl StatusUIHandler {
             return None;
         }
 
-        match response_rx.blocking_recv() {
+        match crate::utils::blocking::recv_oneshot_timeout(
+            response_rx,
+            std::time::Duration::from_secs(3),
+        ) {
             Ok(Ok(status)) => status,
             Ok(Err(e)) => {
                 tracing::error!(target: "shellext::status_ui", error = %e, "GetDriveStatusUI command failed");
                 None
             }
             Err(e) => {
-                tracing::error!(target: "shellext::status_ui", error = %e, "Failed to receive GetDriveStatusUI response");
+                tracing::error!(target: "shellext::status_ui", error = ?e, "Timed out or failed to receive GetDriveStatusUI response");
                 None
             }
         }
