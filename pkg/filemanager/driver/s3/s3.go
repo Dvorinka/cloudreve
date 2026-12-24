@@ -16,8 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aws/aws-sdk-go/aws/awserr"
-	"github.com/aws/aws-sdk-go/service/s3/s3manager"
 	"github.com/cloudreve/Cloudreve/v4/ent"
 	"github.com/cloudreve/Cloudreve/v4/inventory/types"
 	"github.com/cloudreve/Cloudreve/v4/pkg/boolset"
@@ -34,10 +32,14 @@ import (
 	"github.com/cloudreve/Cloudreve/v4/pkg/setting"
 	"github.com/samber/lo"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/credentials"
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
+	s3v2 "github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithymiddleware "github.com/aws/smithy-go/middleware"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
 // Driver S3 compatible driver
@@ -50,8 +52,10 @@ type Driver struct {
 	config   conf.ConfigProvider
 	mime     mime.MimeDetector
 
-	sess *session.Session
-	svc  *s3.S3
+	svc         *s3v2.Client
+	presigner   *s3v2.PresignClient
+	credentials aws.Credentials
+	region      string
 }
 
 // UploadPolicy S3上传策略
@@ -76,8 +80,10 @@ var (
 const maxS3ClientCacheEntries = 128
 
 type cachedS3Client struct {
-	sess *session.Session
-	svc  *s3.S3
+	svc         *s3v2.Client
+	presigner   *s3v2.PresignClient
+	credentials aws.Credentials
+	region      string
 }
 
 func s3ClientCacheKey(endpoint, region, accessKey, secretKey string, forcePathStyle bool) [32]byte {
@@ -118,20 +124,26 @@ func getOrCreateS3Client(endpoint, region, accessKey, secretKey string, forcePat
 		return cached, nil
 	}
 
-	sess, err := session.NewSession(&aws.Config{
-		Credentials:      credentials.NewStaticCredentials(accessKey, secretKey, ""),
-		Endpoint:         aws.String(endpoint),
-		Region:           aws.String(region),
-		S3ForcePathStyle: aws.Bool(forcePathStyle),
-		HTTPClient:       &http.Client{Transport: request.DefaultTransport()},
-	})
-	if err != nil {
-		return cachedS3Client{}, err
+	staticCredentials := aws.Credentials{
+		AccessKeyID:     accessKey,
+		SecretAccessKey: secretKey,
+		Source:          "storage policy",
 	}
+	cfg := aws.Config{
+		Credentials: credentials.NewStaticCredentialsProvider(accessKey, secretKey, ""),
+		Region:      region,
+		HTTPClient:  &http.Client{Transport: request.DefaultTransport()},
+	}
+	svc := s3v2.NewFromConfig(cfg, func(o *s3v2.Options) {
+		o.BaseEndpoint = aws.String(endpoint)
+		o.UsePathStyle = forcePathStyle
+	})
 
 	cached := cachedS3Client{
-		sess: sess,
-		svc:  s3.New(sess),
+		svc:         svc,
+		presigner:   s3v2.NewPresignClient(svc),
+		credentials: staticCredentials,
+		region:      region,
 	}
 	if len(s3ClientCache) >= maxS3ClientCacheEntries {
 		clear(s3ClientCache)
@@ -178,8 +190,10 @@ func New(ctx context.Context, policy *ent.StoragePolicy, settings setting.Provid
 	if err != nil {
 		return nil, err
 	}
-	driver.sess = cached.sess
 	driver.svc = cached.svc
+	driver.presigner = cached.presigner
+	driver.credentials = cached.credentials
+	driver.region = cached.region
 
 	return driver, nil
 }
@@ -192,10 +206,10 @@ func (handler *Driver) List(ctx context.Context, base string, onProgress driver.
 		base += "/"
 	}
 
-	opt := &s3.ListObjectsInput{
+	opt := &s3v2.ListObjectsInput{
 		Bucket:  &handler.policy.BucketName,
 		Prefix:  &base,
-		MaxKeys: aws.Int64(1000),
+		MaxKeys: aws.Int32(1000),
 	}
 
 	// 是否为递归列出
@@ -204,12 +218,12 @@ func (handler *Driver) List(ctx context.Context, base string, onProgress driver.
 	}
 
 	var (
-		objects []*s3.Object
-		commons []*s3.CommonPrefix
+		objects []s3types.Object
+		commons []s3types.CommonPrefix
 	)
 
 	for {
-		res, err := handler.svc.ListObjectsWithContext(ctx, opt)
+		res, err := handler.svc.ListObjects(ctx, opt)
 		if err != nil {
 			return nil, err
 		}
@@ -284,8 +298,10 @@ func (handler *Driver) Put(ctx context.Context, file *fs.UploadRequest) error {
 		}
 	}
 
-	uploader := s3manager.NewUploader(handler.sess, func(u *s3manager.Uploader) {
-		u.PartSize = handler.chunkSize
+	uploader := transfermanager.New(handler.svc, func(u *transfermanager.Options) {
+		u.PartSizeBytes = handler.chunkSize
+		u.MultipartUploadThreshold = handler.chunkSize
+		u.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 	})
 
 	mimeType := file.Props.MimeType
@@ -293,7 +309,7 @@ func (handler *Driver) Put(ctx context.Context, file *fs.UploadRequest) error {
 		mimeType = handler.mime.TypeByName(file.Props.Uri.Name())
 	}
 
-	_, err := uploader.UploadWithContext(ctx, &s3manager.UploadInput{
+	_, err := uploader.UploadObject(ctx, &transfermanager.UploadObjectInput{
 		Bucket:      &handler.policy.BucketName,
 		Key:         &file.Props.SavePath,
 		Body:        io.LimitReader(file, file.Props.Size),
@@ -324,29 +340,28 @@ func (handler *Driver) Delete(ctx context.Context, files ...string) ([]string, e
 	for _, group := range groups {
 		if len(group) == 1 {
 			// Invoke single file delete API
-			_, err := handler.svc.DeleteObjectWithContext(ctx, &s3.DeleteObjectInput{
+			_, err := handler.svc.DeleteObject(ctx, &s3v2.DeleteObjectInput{
 				Bucket: &handler.policy.BucketName,
 				Key:    &group[0],
 			})
 
 			if err != nil {
-				if aerr, ok := err.(awserr.Error); ok {
-					// Ignore NoSuchKey error
-					if aerr.Code() == s3.ErrCodeNoSuchKey {
-						continue
-					}
+				var noSuchKey *s3types.NoSuchKey
+				// Ignore NoSuchKey error
+				if errors.As(err, &noSuchKey) {
+					continue
 				}
 				failed = append(failed, group[0])
 				lastErr = err
 			}
 		} else {
 			// Invoke batch delete API
-			res, err := handler.svc.DeleteObjects(
-				&s3.DeleteObjectsInput{
+			res, err := handler.svc.DeleteObjects(ctx,
+				&s3v2.DeleteObjectsInput{
 					Bucket: &handler.policy.BucketName,
-					Delete: &s3.Delete{
-						Objects: lo.Map(group, func(s string, i int) *s3.ObjectIdentifier {
-							return &s3.ObjectIdentifier{Key: &s}
+					Delete: &s3types.Delete{
+						Objects: lo.Map(group, func(s string, i int) s3types.ObjectIdentifier {
+							return s3types.ObjectIdentifier{Key: &s}
 						}),
 					},
 				})
@@ -385,11 +400,14 @@ func (handler *Driver) Source(ctx context.Context, e fs.Entity, args *driver.Get
 		err       error
 	)
 	if args.HTTPMethod() == http.MethodHead {
-		req, _ := handler.svc.HeadObjectRequest(&s3.HeadObjectInput{
+		req, presignErr := handler.presigner.PresignHeadObject(ctx, &s3v2.HeadObjectInput{
 			Bucket: &handler.policy.BucketName,
 			Key:    aws.String(e.Source()),
-		})
-		signedURL, err = req.Presign(ttl)
+		}, s3v2.WithPresignExpires(ttl))
+		if presignErr == nil {
+			signedURL = req.URL
+		}
+		err = presignErr
 	} else {
 		var contentDescription *string
 		if args.IsDownload {
@@ -398,13 +416,16 @@ func (handler *Driver) Source(ctx context.Context, e fs.Entity, args *driver.Get
 				encodedFilename, encodedFilename))
 		}
 
-		req, _ := handler.svc.GetObjectRequest(
-			&s3.GetObjectInput{
+		req, presignErr := handler.presigner.PresignGetObject(ctx,
+			&s3v2.GetObjectInput{
 				Bucket:                     &handler.policy.BucketName,
 				Key:                        aws.String(e.Source()),
 				ResponseContentDisposition: contentDescription,
-			})
-		signedURL, err = req.Presign(ttl)
+			}, s3v2.WithPresignExpires(ttl))
+		if presignErr == nil {
+			signedURL = req.URL
+		}
+		err = presignErr
 	}
 	if err != nil {
 		return "", err
@@ -443,7 +464,7 @@ func (handler *Driver) Token(ctx context.Context, uploadSession *fs.UploadSessio
 	}
 
 	// 创建分片上传
-	res, err := handler.svc.CreateMultipartUploadWithContext(ctx, &s3.CreateMultipartUploadInput{
+	res, err := handler.svc.CreateMultipartUpload(ctx, &s3v2.CreateMultipartUploadInput{
 		Bucket:      &handler.policy.BucketName,
 		Key:         &uploadSession.Props.SavePath,
 		Expires:     &uploadSession.Props.ExpireAt,
@@ -461,7 +482,7 @@ func (handler *Driver) Token(ctx context.Context, uploadSession *fs.UploadSessio
 	for chunks.Next() {
 		err := chunks.Process(func(c *chunk.ChunkGroup, chunk io.Reader) error {
 			signedURL, err := handler.uploadPartURL(
-				uploadSession.Props.SavePath, *res.UploadId, int64(c.Index()+1),
+				ctx, uploadSession.Props.SavePath, *res.UploadId, int64(c.Index()+1),
 				time.Until(uploadSession.Props.ExpireAt))
 			if err != nil {
 				return err
@@ -476,14 +497,7 @@ func (handler *Driver) Token(ctx context.Context, uploadSession *fs.UploadSessio
 	}
 
 	// 签名完成分片上传的请求URL
-	signedReq, _ := handler.svc.CompleteMultipartUploadRequest(&s3.CompleteMultipartUploadInput{
-		Bucket:   &handler.policy.BucketName,
-		Key:      &file.Props.SavePath,
-		UploadId: res.UploadId,
-	})
-	signedReq.HTTPRequest.Header.Set("Content-Type", "application/octet-stream")
-
-	signedURL, err := signedReq.Presign(time.Until(uploadSession.Props.ExpireAt))
+	signedURL, err := handler.completeMultipartUploadURL(ctx, file.Props.SavePath, *res.UploadId, time.Until(uploadSession.Props.ExpireAt))
 	if err != nil {
 		return nil, err
 	}
@@ -503,21 +517,77 @@ func (handler *Driver) Token(ctx context.Context, uploadSession *fs.UploadSessio
 // well as proxies that alter or drop Content-Length) then rejects the browser's
 // PUT with 403 AccessDenied (upstream cloudreve/cloudreve#3606).
 // Content-Type is explicitly signed to match the client's application/octet-stream header.
-func (handler *Driver) uploadPartURL(key, uploadID string, partNumber int64, ttl time.Duration) (string, error) {
-	signedReq, _ := handler.svc.UploadPartRequest(&s3.UploadPartInput{
+func (handler *Driver) uploadPartURL(ctx context.Context, key, uploadID string, partNumber int64, ttl time.Duration) (string, error) {
+	req, err := handler.presigner.PresignUploadPart(ctx, &s3v2.UploadPartInput{
 		Bucket:     &handler.policy.BucketName,
 		Key:        &key,
-		PartNumber: aws.Int64(partNumber),
+		PartNumber: aws.Int32(int32(partNumber)),
 		UploadId:   &uploadID,
+	},
+		s3v2.WithPresignExpires(ttl),
+		s3v2.WithPresignClientFromClientOptions(withSignedOctetStreamContentType()),
+	)
+	if err != nil {
+		return "", err
+	}
+	return req.URL, nil
+}
+
+func withSignedOctetStreamContentType() func(*s3v2.Options) {
+	return func(o *s3v2.Options) {
+		o.APIOptions = append(o.APIOptions, func(stack *smithymiddleware.Stack) error {
+			return stack.Build.Add(smithymiddleware.BuildMiddlewareFunc("CloudreveSignedContentType",
+				func(ctx context.Context, in smithymiddleware.BuildInput, next smithymiddleware.BuildHandler) (smithymiddleware.BuildOutput, smithymiddleware.Metadata, error) {
+					if req, ok := in.Request.(*smithyhttp.Request); ok {
+						req.Header.Set("Content-Type", "application/octet-stream")
+					}
+					return next.HandleBuild(ctx, in)
+				}), smithymiddleware.After)
+		})
+	}
+}
+
+// completeMultipartUploadURL presigns the CompleteMultipartUpload POST. SDK v2
+// does not expose a modeled presigner for this operation, so derive the exact
+// endpoint from an UploadPart presign for the same object and sign the POST
+// with an unsigned payload, matching SDK v1 behavior.
+func (handler *Driver) completeMultipartUploadURL(ctx context.Context, key, uploadID string, ttl time.Duration) (string, error) {
+	return handler.completeMultipartUploadURLAt(ctx, key, uploadID, ttl, time.Now())
+}
+
+func (handler *Driver) completeMultipartUploadURLAt(ctx context.Context, key, uploadID string, ttl time.Duration, signingTime time.Time) (string, error) {
+	templateURL, err := handler.uploadPartURL(ctx, key, uploadID, 1, ttl)
+	if err != nil {
+		return "", err
+	}
+
+	endpoint, err := url.Parse(templateURL)
+	if err != nil {
+		return "", err
+	}
+	query := url.Values{}
+	query.Set("uploadId", uploadID)
+	query.Set("X-Amz-Expires", fmt.Sprintf("%d", int64(ttl/time.Second)))
+	endpoint.RawQuery = query.Encode()
+
+	req := &http.Request{
+		Method: http.MethodPost,
+		URL:    endpoint,
+		Header: make(http.Header),
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+
+	signer := v4.NewSigner(func(o *v4.SignerOptions) {
+		o.DisableURIPathEscaping = true
 	})
-	signedReq.HTTPRequest.Header.Set("Content-Type", "application/octet-stream")
-	return signedReq.Presign(ttl)
+	signedURL, _, err := signer.PresignHTTP(ctx, handler.credentials, req, "UNSIGNED-PAYLOAD", "s3", handler.region, signingTime)
+	return signedURL, err
 }
 
 // Meta 获取文件信息
 func (handler *Driver) Meta(ctx context.Context, path string) (*MetaData, error) {
-	res, err := handler.svc.HeadObjectWithContext(ctx,
-		&s3.HeadObjectInput{
+	res, err := handler.svc.HeadObject(ctx,
+		&s3v2.HeadObjectInput{
 			Bucket: &handler.policy.BucketName,
 			Key:    &path,
 		})
@@ -544,24 +614,24 @@ func (handler *Driver) Meta(ctx context.Context, path string) (*MetaData, error)
 
 // CORS 创建跨域策略
 func (handler *Driver) CORS() error {
-	rule := s3.CORSRule{
-		AllowedMethods: aws.StringSlice([]string{
+	rule := s3types.CORSRule{
+		AllowedMethods: []string{
 			"GET",
 			"POST",
 			"PUT",
 			"DELETE",
 			"HEAD",
-		}),
-		AllowedOrigins: aws.StringSlice([]string{"*"}),
-		AllowedHeaders: aws.StringSlice([]string{"*"}),
-		ExposeHeaders:  aws.StringSlice([]string{"ETag"}),
-		MaxAgeSeconds:  aws.Int64(3600),
+		},
+		AllowedOrigins: []string{"*"},
+		AllowedHeaders: []string{"*"},
+		ExposeHeaders:  []string{"ETag"},
+		MaxAgeSeconds:  aws.Int32(3600),
 	}
 
-	_, err := handler.svc.PutBucketCors(&s3.PutBucketCorsInput{
+	_, err := handler.svc.PutBucketCors(context.Background(), &s3v2.PutBucketCorsInput{
 		Bucket: &handler.policy.BucketName,
-		CORSConfiguration: &s3.CORSConfiguration{
-			CORSRules: []*s3.CORSRule{&rule},
+		CORSConfiguration: &s3types.CORSConfiguration{
+			CORSRules: []s3types.CORSRule{rule},
 		},
 	})
 
@@ -570,7 +640,7 @@ func (handler *Driver) CORS() error {
 
 // 取消上传凭证
 func (handler *Driver) CancelToken(ctx context.Context, uploadSession *fs.UploadSession) error {
-	_, err := handler.svc.AbortMultipartUploadWithContext(ctx, &s3.AbortMultipartUploadInput{
+	_, err := handler.svc.AbortMultipartUpload(ctx, &s3v2.AbortMultipartUploadInput{
 		UploadId: &uploadSession.UploadID,
 		Bucket:   &handler.policy.BucketName,
 		Key:      &uploadSession.Props.SavePath,
@@ -579,7 +649,7 @@ func (handler *Driver) CancelToken(ctx context.Context, uploadSession *fs.Upload
 }
 
 func (handler *Driver) cancelUpload(key, id *string) {
-	if _, err := handler.svc.AbortMultipartUpload(&s3.AbortMultipartUploadInput{
+	if _, err := handler.svc.AbortMultipartUpload(context.Background(), &s3v2.AbortMultipartUploadInput{
 		Bucket:   &handler.policy.BucketName,
 		UploadId: id,
 		Key:      key,
