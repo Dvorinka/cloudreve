@@ -154,16 +154,18 @@ impl IThumbnailProvider_Impl for ThumbnailProvider_Impl {
             return Err(Error::from(E_FAIL));
         }
 
-        let image_bytes = response_rx
-            .blocking_recv()
-            .map_err(|e| {
-                tracing::error!(target: "shellext::thumbnail", error = %e, "Failed to receive GenerateThumbnail response");
-                Error::from(E_FAIL)
-            })?
-            .map_err(|e| {
-                tracing::error!(target: "shellext::thumbnail", error = %e, "GenerateThumbnail command failed");
-                Error::from(E_FAIL)
-            })?;
+        let image_bytes = crate::utils::blocking::recv_oneshot_timeout(
+            response_rx,
+            std::time::Duration::from_secs(5),
+        )
+        .map_err(|e| {
+            tracing::error!(target: "shellext::thumbnail", error = ?e, "Timed out or failed to receive GenerateThumbnail response");
+            Error::from(E_FAIL)
+        })?
+        .map_err(|e| {
+            tracing::error!(target: "shellext::thumbnail", error = %e, "GenerateThumbnail command failed");
+            Error::from(E_FAIL)
+        })?;
 
         tracing::trace!(target: "shellext::thumbnail", bytes_len = image_bytes.len(), "Received image bytes");
 

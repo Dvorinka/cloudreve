@@ -279,7 +279,7 @@ impl Mount {
         const BUFFER_SIZE: usize = 65536;
 
         // Create HTTP client and make a single range request
-        let client = reqwest::Client::new();
+        let client = crate::utils::http::bounded_download_client();
         let range_header = format!("bytes={}-{}", range.start, range.end - 1);
 
         let response = client
@@ -444,7 +444,10 @@ impl Mount {
         // Download the thumbnail
         let thumb_url = thumb_res.url;
         tracing::trace!(target: "drive::commands", thumb_url = %thumb_url, "Thumbnail URL");
-        let thumb_response = reqwest::get(thumb_url).await?;
+        let thumb_response = crate::utils::http::bounded_download_client()
+            .get(thumb_url)
+            .send()
+            .await?;
         // Make sure the response is successful
         if !thumb_response.status().is_success() {
             return Err(anyhow::anyhow!(

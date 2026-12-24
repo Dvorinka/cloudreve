@@ -376,7 +376,7 @@ impl CloudreveFs {
         }
         let mut out = std::fs::File::create(tmp)
             .with_context(|| format!("failed to create temp file {}", tmp.display()))?;
-        let client = reqwest::Client::new();
+        let client = crate::utils::http::bounded_download_client();
         let response = client
             .get(&download_url)
             .send()
