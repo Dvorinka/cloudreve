@@ -54,7 +54,11 @@ jobs:
 
   server:
     runs-on: [self-hosted, linux, x64]
-    timeout-minutes: 45
+    # GoReleaser cold-builds 11 targets; v4.23.27 took 43m20s in this step
+    # alone and the job hit the old 45m cap right after the last step
+    # succeeded, skipping the dependent images jobs. Keep headroom for the
+    # full cold build plus archive/upload/post steps.
+    timeout-minutes: 75
     env:
       # GoReleaser builds 11 Go targets then archives/checksums in one job;
       # docker image builds moved to the parallel `images` matrix below.
