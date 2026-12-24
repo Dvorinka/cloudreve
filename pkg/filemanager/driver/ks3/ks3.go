@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/aws/aws-sdk-go/aws/request"
-
 	"io"
 	"net/http"
 	"net/url"
@@ -59,11 +57,6 @@ type Driver struct {
 type UploadPolicy struct {
 	Expiration string        `json:"expiration"`
 	Conditions []interface{} `json:"conditions"`
-}
-
-type Session struct {
-	Config   *aws.Config
-	Handlers request.Handlers
 }
 
 // MetaData 文件信息
