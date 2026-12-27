@@ -1684,15 +1684,15 @@ pub async fn set_log_to_file(enabled: bool) -> CommandResult<()> {
         .map_err(|e| e.to_string())
 }
 
-/// Set log level setting
+/// Set log level setting and apply it to the active logging filter
 #[tauri::command]
 pub async fn set_log_level(level: String) -> CommandResult<()> {
     let log_level = LogLevel::from_str(&level);
 
-    // Update config (requires restart to take effect)
     ConfigManager::get()
         .set_log_level(log_level)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    cloudreve_sync::logging::set_log_level(log_level).map_err(|e| e.to_string())
 }
 
 /// Set max log files setting
@@ -1947,6 +1947,64 @@ pub async fn sync_now(state: State<'_, AppStateHandle>) -> CommandResult<()> {
         });
     }
     Ok(())
+}
+
+/// Reset one failed/cancelled sync task and dispatch it again.
+#[tauri::command]
+pub async fn retry_task(
+    state: State<'_, AppStateHandle>,
+    drive_id: String,
+    task_id: String,
+) -> CommandResult<()> {
+    let app_state = state.require().await?;
+    let drive = app_state
+        .drive_manager
+        .get_drive(&drive_id)
+        .await
+        .ok_or_else(|| format!("Drive not found: {drive_id}"))?;
+    drive
+        .task_queue
+        .retry_task(&task_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Retry every failed or cancelled task for a drive, or all drives when no id is given.
+#[tauri::command]
+pub async fn retry_failed_tasks(
+    state: State<'_, AppStateHandle>,
+    drive_id: Option<String>,
+) -> CommandResult<usize> {
+    let app_state = state.require().await?;
+    if let Some(id) = drive_id {
+        let drive = app_state
+            .drive_manager
+            .get_drive(&id)
+            .await
+            .ok_or_else(|| format!("Drive not found: {id}"))?;
+        return drive
+            .task_queue
+            .retry_failed_tasks()
+            .await
+            .map_err(|e| e.to_string());
+    }
+    let mut total = 0usize;
+    for config in app_state.drive_manager.list_drives().await {
+        if let Some(drive) = app_state.drive_manager.get_drive(&config.id).await {
+            match drive.task_queue.retry_failed_tasks().await {
+                Ok(count) => total += count,
+                Err(err) => {
+                    tracing::error!(
+                        target: "commands",
+                        drive_id = %config.id,
+                        error = %err,
+                        "Failed to retry failed tasks for drive"
+                    );
+                }
+            }
+        }
+    }
+    Ok(total)
 }
 
 /// List files currently in a drive's trash.

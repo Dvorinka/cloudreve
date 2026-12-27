@@ -10,6 +10,15 @@ import * as control from "./commands/control.js";
 import * as security from "./commands/security.js";
 import * as explorer from "./commands/explorer.js";
 import { diagnostics } from "./commands/diagnostics.js";
+import {
+  conflictList,
+  conflictResolve,
+  conflictShow,
+  syncReconcile,
+  syncRetry,
+  syncStatus,
+  syncTasks,
+} from "./commands/sync.js";
 import { temporaryUrl } from "./commands/urls.js";
 import { validateTimezone } from "./output/timezone.js";
 import {
@@ -60,6 +69,8 @@ export function createProgram(
     )
     .option("--profile <name>", "Connection profile")
     .option("--config-dir <directory>", "Private configuration directory")
+    .option("--sync-db <path>", "Desktop sync inventory database path")
+    .option("--sync-drives <path>", "Desktop sync drives.json path")
     .option("--cwd <path>", "Remote working directory", "/my/")
     .option("--json", "Versioned structured output")
     .option(
@@ -185,10 +196,9 @@ export function createProgram(
   );
 
   bind(
-    leaf("write <path>", "Replace bounded UTF-8 text using version conflicts").requiredOption(
-      "--input <file-or-dash>",
-      "File containing text, or - for explicit stdin",
-    ),
+    leaf("write <path>", "Replace bounded UTF-8 text using version conflicts")
+      .requiredOption("--input <file-or-dash>", "File containing text, or - for explicit stdin")
+      .option("--create", "Create the file when it does not exist"),
     files.write,
   );
 
@@ -428,6 +438,107 @@ export function createProgram(
       "Verify authenticated server access",
     ),
     diagnostics,
+  );
+
+  const sync = root
+    .command("sync")
+    .description("Inspect the local desktop sync inventory without network access");
+
+  bind(
+    sync
+      .command("status")
+      .description("Report pending conflicts, task failures and local snapshot drift")
+      .option("--fail-on-issues", "Exit 1 when conflicts, failed tasks or drift are present"),
+    syncStatus,
+  );
+
+  bind(
+    sync
+      .command("tasks")
+      .description("List sync tasks from the local desktop inventory")
+      .addOption(
+        new Option("--status <status>", "Filter by task status").choices([
+          "pending",
+          "running",
+          "completed",
+          "failed",
+          "cancelled",
+        ]),
+      ),
+    syncTasks,
+  );
+
+  bind(
+    sync
+      .command("retry [ids...]")
+      .description("Requeue failed or cancelled tasks for the desktop app to run")
+      .option("--all-failed", "Requeue every failed task")
+      .option("--all-cancelled", "Requeue every cancelled task"),
+    syncRetry,
+  );
+
+  bind(
+    sync
+      .command("reconcile")
+      .description("Queue uploads for locally modified files whose snapshot drifted"),
+    syncReconcile,
+  );
+
+  const conflict = root
+    .command("conflict")
+    .description("Inspect and resolve desktop sync conflicts");
+
+  bind(
+    conflict
+      .command("list")
+      .description("List conflicts recorded by the desktop sync service")
+      .addOption(
+        new Option("--state <state>", "Filter by conflict state").choices([
+          "pending",
+          "override",
+          "keep_remote",
+          "save_as_new",
+        ]),
+      ),
+    conflictList,
+  );
+
+  bind(
+    conflict
+      .command("show <target>")
+      .description("Show one conflict, local/remote details and preserved copies"),
+    conflictShow,
+  );
+
+  bind(
+    conflict
+      .command("resolve <target>")
+      .description("Resolve one conflict by id, full path or unique name suffix")
+      .option("--keep-local", "Queue the local file to overwrite the remote version")
+      .option("--keep-remote", "Restore the remote version and discard the local copy")
+      .option("--save-as-new", "Move the local copy aside and restore the remote version"),
+    (c) => conflictResolve(c),
+  );
+
+  bind(
+    conflict
+      .command("keep-local <target>")
+      .description("Queue the local file to overwrite the remote version"),
+    (c) => conflictResolve(c, "keep-local"),
+  );
+
+  bind(
+    conflict
+      .command("keep-remote <target>")
+      .description("Restore the remote version and discard the local copy"),
+    (c) => conflictResolve(c, "keep-remote"),
+  );
+
+  bind(
+    conflict
+      .command("save-as-new <target>")
+      .description("Move the local copy aside and restore the remote version"),
+    (c) => conflictResolve(c, "save-as-new"),
   );
 
   const link = root.command("link").description("Manage direct links");

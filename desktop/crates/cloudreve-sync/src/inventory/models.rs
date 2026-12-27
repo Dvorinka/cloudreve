@@ -11,6 +11,10 @@ pub enum ConflictState {
     Pending,
     /// User chose to override the remote version
     Override,
+    /// User (or the CLI) asked to discard the local copy and restore the remote version
+    KeepRemote,
+    /// User (or the CLI) asked to keep both by moving the local copy aside
+    SaveAsNew,
 }
 
 impl ConflictState {
@@ -18,6 +22,8 @@ impl ConflictState {
         match self {
             ConflictState::Pending => "pending",
             ConflictState::Override => "override",
+            ConflictState::KeepRemote => "keep_remote",
+            ConflictState::SaveAsNew => "save_as_new",
         }
     }
 
@@ -25,6 +31,8 @@ impl ConflictState {
         match value {
             "pending" => Some(ConflictState::Pending),
             "override" => Some(ConflictState::Override),
+            "keep_remote" => Some(ConflictState::KeepRemote),
+            "save_as_new" => Some(ConflictState::SaveAsNew),
             _ => None,
         }
     }

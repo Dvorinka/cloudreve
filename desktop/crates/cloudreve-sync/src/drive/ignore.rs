@@ -5,7 +5,7 @@
 //! and input paths are expected to be absolute paths.
 
 use anyhow::{Context, Result};
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use globset::Glob;
 use std::path::{Path, PathBuf};
 
 /// Filenames in the sync root that hold additional ignore patterns,
@@ -29,13 +29,21 @@ pub fn read_ignore_files(sync_root: &Path) -> Vec<String> {
     patterns
 }
 
-/// A wrapper around `GlobSet` for matching ignore patterns (gitignore-style).
+/// A single ordered ignore rule. Negated rules re-include paths matched by
+/// earlier rules, following gitignore's last-match-wins semantics.
+#[derive(Debug, Clone)]
+struct IgnoreRule {
+    negated: bool,
+    matcher: globset::GlobMatcher,
+}
+
+/// A wrapper around compiled ignore rules (gitignore-style).
 ///
 /// The matcher stores the sync root path and automatically strips it from
 /// absolute paths before matching against the patterns.
 #[derive(Debug, Clone)]
 pub struct IgnoreMatcher {
-    globset: GlobSet,
+    rules: Vec<IgnoreRule>,
     /// Original patterns for debugging/logging
     patterns: Vec<String>,
     /// The sync root path - patterns are relative to this path
@@ -52,72 +60,102 @@ impl IgnoreMatcher {
     ///
     /// # Pattern Syntax
     /// - `*.log` - Matches any file ending with `.log` anywhere in the tree
-    /// - `temp/` - Matches any directory named `temp` anywhere
+    /// - `temp/` - Ignores a directory and everything beneath it
     /// - `/build` - Matches `build` only at the sync root level
     /// - `docs/*.md` - Matches `.md` files in any `docs` directory
+    /// - `!keep.log` - Re-includes a path matched by an earlier pattern
     /// - `#comment` - Lines starting with `#` are treated as comments
     pub fn new(patterns: &[String], sync_root: PathBuf) -> Result<Self> {
-        let mut builder = GlobSetBuilder::new();
+        let mut rules: Vec<IgnoreRule> = Vec::new();
 
         for pattern in patterns {
             let pattern = pattern.trim();
             if pattern.is_empty() || pattern.starts_with('#') {
-                // Skip empty lines and comments (gitignore-style)
                 continue;
             }
 
-            // Handle gitignore-style patterns:
-            // - Patterns without '/' match anywhere in the path
-            // - Patterns starting with '/' are anchored to root
-            // - Patterns ending with '/' match directories only (we treat as prefix match)
-            let glob_pattern = if pattern.contains('/') || pattern.contains('\\') {
-                // Normalize path separators to forward slashes for glob matching
-                let normalized = pattern.replace('\\', "/");
+            let (negated, raw) = match pattern.strip_prefix('!') {
+                Some(rest) => (true, rest.trim()),
+                None => (false, pattern),
+            };
+            if raw.is_empty() {
+                continue;
+            }
 
-                // Pattern contains path separator
-                if normalized.starts_with('/') {
-                    // Anchored pattern - remove leading '/' and match from start
-                    normalized[1..].to_string()
-                } else {
-                    // Match anywhere in the path
-                    format!("**/{}", normalized)
-                }
+            let directory_only = raw.ends_with('/') || raw.ends_with('\\');
+            let raw = raw.trim_end_matches(['/', '\\']);
+            if raw.is_empty() {
+                continue;
+            }
+
+            let normalized = raw.replace('\\', "/");
+            let anchored = normalized.starts_with('/');
+            let normalized = normalized.trim_start_matches('/');
+            let has_separator = normalized.contains('/');
+
+            let base_globs: Vec<String> = if anchored || has_separator && anchored {
+                vec![normalized.to_string()]
+            } else if has_separator {
+                // Existing semantics: a pattern containing a separator matches
+                // at any depth (for example `docs/*.md` under `project/`).
+                vec![format!("**/{}", normalized)]
             } else {
-                // Simple filename pattern - match anywhere
-                format!("**/{}", pattern)
+                vec![format!("**/{}", normalized)]
             };
 
-            let glob = Glob::new(&glob_pattern)
-                .with_context(|| format!("Invalid ignore pattern: {}", pattern))?;
-            builder.add(glob);
+            // A directory pattern must match both the directory entry itself
+            // and every descendant, including when the directory is empty.
+            let mut glob_patterns = Vec::new();
+            for base in base_globs {
+                if directory_only {
+                    glob_patterns.push(format!("{}/**", base));
+                }
+                glob_patterns.push(base);
+            }
+
+            for glob_pattern in glob_patterns {
+                let glob = Glob::new(&glob_pattern)
+                    .with_context(|| format!("Invalid ignore pattern: {}", pattern))?;
+                rules.push(IgnoreRule {
+                    negated,
+                    matcher: glob.compile_matcher(),
+                });
+            }
         }
 
-        // Add default set for office temp files
-        builder.add(Glob::new("**/~*")?);
-        builder.add(Glob::new("**/.~lock.*")?);
-        builder.add(Glob::new("**/~*.tmp")?);
-
-        let globset = builder
-            .build()
-            .context("Failed to build ignore pattern matcher")?;
+        // Default office temp/lock files are always ignored.
+        for default_pattern in ["**/~*", "**/.~lock.*", "**/~*.tmp"] {
+            let glob = Glob::new(default_pattern)?;
+            rules.push(IgnoreRule {
+                negated: false,
+                matcher: glob.compile_matcher(),
+            });
+        }
 
         Ok(Self {
-            globset,
+            rules,
             patterns: patterns.to_vec(),
             sync_root,
         })
     }
 
     /// Create an empty matcher that matches nothing.
-    ///
-    /// # Arguments
-    /// * `sync_root` - The sync root path (still required for consistency)
     pub fn empty(sync_root: PathBuf) -> Self {
         Self {
-            globset: GlobSet::empty(),
+            rules: Vec::new(),
             patterns: Vec::new(),
             sync_root,
         }
+    }
+
+    fn matches_normalized(&self, normalized: &str) -> bool {
+        let mut ignored = false;
+        for rule in &self.rules {
+            if rule.matcher.is_match(normalized) {
+                ignored = !rule.negated;
+            }
+        }
+        ignored
     }
 
     /// Check if an absolute path matches any of the ignore patterns.
@@ -145,7 +183,7 @@ impl IgnoreMatcher {
         // Convert to forward slashes for consistent matching across platforms
         let normalized = relative_path.to_string_lossy().replace('\\', "/");
 
-        self.globset.is_match(&normalized)
+        self.matches_normalized(&normalized)
     }
 
     /// Check if a path (given as relative path from sync root) matches any patterns.
@@ -160,7 +198,7 @@ impl IgnoreMatcher {
     pub fn is_match_relative<P: AsRef<Path>>(&self, relative_path: P) -> bool {
         let normalized = relative_path.as_ref().to_string_lossy().replace('\\', "/");
 
-        self.globset.is_match(&normalized)
+        self.matches_normalized(&normalized)
     }
 
     /// Check if a filename (without path) matches any of the ignore patterns.
@@ -174,7 +212,7 @@ impl IgnoreMatcher {
     /// # Returns
     /// `true` if the filename matches any ignore pattern, `false` otherwise
     pub fn is_match_filename(&self, filename: &str) -> bool {
-        self.globset.is_match(filename)
+        self.matches_normalized(filename)
     }
 
     /// Get the original patterns for debugging/logging.
@@ -189,12 +227,12 @@ impl IgnoreMatcher {
 
     /// Check if the matcher has any patterns.
     pub fn is_empty(&self) -> bool {
-        self.globset.is_empty()
+        self.rules.is_empty()
     }
 
-    /// Get the number of patterns.
+    /// Get the number of compiled rules.
     pub fn len(&self) -> usize {
-        self.globset.len()
+        self.rules.len()
     }
 }
 
@@ -251,6 +289,38 @@ mod tests {
 
         assert!(matcher.is_match(test_path("node_modules")));
         assert!(matcher.is_match(test_path("project/node_modules")));
+    }
+
+    #[test]
+    fn test_directory_trailing_slash_ignores_subtree() {
+        let sync_root = test_sync_root();
+        let patterns = vec!["assets/cache/".to_string(), "/root-tmp/".to_string()];
+        let matcher = IgnoreMatcher::new(&patterns, sync_root).unwrap();
+
+        assert!(matcher.is_match(test_path("assets/cache")));
+        assert!(matcher.is_match(test_path("assets/cache/a/b/file.bin")));
+        assert!(matcher.is_match(test_path("root-tmp/file")));
+        assert!(!matcher.is_match(test_path("nested/root-tmp/file")));
+        assert!(!matcher.is_match(test_path("assets/other/file.bin")));
+    }
+
+    #[test]
+    fn test_negated_pattern_reincludes_earlier_match() {
+        let sync_root = test_sync_root();
+        let patterns = vec![
+            "*.log".to_string(),
+            "!keep.log".to_string(),
+            "drafts/".to_string(),
+            "!drafts/final.md".to_string(),
+        ];
+        let matcher = IgnoreMatcher::new(&patterns, sync_root).unwrap();
+
+        assert!(matcher.is_match(test_path("debug.log")));
+        assert!(matcher.is_match(test_path("logs/trace.log")));
+        assert!(!matcher.is_match(test_path("keep.log")));
+        assert!(!matcher.is_match(test_path("logs/keep.log")));
+        assert!(matcher.is_match(test_path("drafts/notes.md")));
+        assert!(!matcher.is_match(test_path("drafts/final.md")));
     }
 
     #[test]

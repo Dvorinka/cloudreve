@@ -512,12 +512,11 @@ fn local_has_changes(local: &LocalFileInfo, inventory: Option<&FileMetadata>) ->
 enum RemoteChange {
     /// Remote metadata matches the base version.
     Unchanged,
-    /// Remote differs from base and its timestamp did not go backwards.
+    /// Remote differs from base. Content changes are authoritative regardless of
+    /// timestamp direction: server clocks and document editors can move
+    /// `updated_at` backwards, and treating that as "no remote change" used to
+    /// strand synced files in a false conflict state.
     Newer,
-    /// Remote differs from base and its timestamp is older than the base one.
-    /// This is suspicious (stale listing data or a server-side rollback) and
-    /// must not silently overwrite local content.
-    Older,
 }
 
 /// Compares the remote file state against the inventory base state.
@@ -526,32 +525,39 @@ enum RemoteChange {
 /// considered unchanged even if the timestamps differ - providers can rewrite
 /// etags or timestamps without touching content, and a parse failure must
 /// never be mistaken for a remote change (which previously caused the remote
-/// version to overwrite and dehydrate local content on every sync).
+/// version to overwrite and dehydrate local content on every sync). When the
+/// etag differs, content hash equality is checked by the caller; the timestamp
+/// is only a fallback for providers that omit etags entirely.
 fn remote_change(remote: &FileResponse, inventory: Option<&FileMetadata>) -> RemoteChange {
     let Some(entry) = inventory else {
         return RemoteChange::Newer;
     };
 
     let remote_etag = remote.primary_entity.as_deref().unwrap_or("");
-    if remote_etag != entry.etag {
-        let remote_updated_at = parse_rfc3339_timestamp(&remote.updated_at);
-        return match remote_updated_at {
-            Some(remote_ts) if remote_ts < entry.updated_at => RemoteChange::Older,
-            _ => RemoteChange::Newer,
-        };
-    }
-
-    // Etag matches. Some providers publish no etag at all; fall back to the
-    // updated_at field so content-only changes are still noticed.
-    if remote_etag.is_empty()
-        && let Some(remote_updated_at) = parse_rfc3339_timestamp(&remote.updated_at)
-        && remote_updated_at != entry.updated_at
-    {
-        return if remote_updated_at < entry.updated_at {
-            RemoteChange::Older
+    if !remote_etag.is_empty() {
+        return if remote_etag == entry.etag {
+            RemoteChange::Unchanged
         } else {
             RemoteChange::Newer
         };
+    }
+
+    // Some providers publish no etag at all; compare content hashes when both
+    // sides expose one, then fall back to the timestamp as a change signal.
+    let base_fingerprint = metadata_hash_fingerprint(&entry.metadata);
+    let remote_fingerprint = remote_file_hash_fingerprint(remote);
+    if let (Some(base), Some(remote)) = (base_fingerprint.as_ref(), remote_fingerprint.as_ref()) {
+        return if base.value == remote.value {
+            RemoteChange::Unchanged
+        } else {
+            RemoteChange::Newer
+        };
+    }
+
+    if let Some(remote_updated_at) = parse_rfc3339_timestamp(&remote.updated_at)
+        && remote_updated_at != entry.updated_at
+    {
+        return RemoteChange::Newer;
     }
 
     RemoteChange::Unchanged
@@ -569,7 +575,7 @@ fn fingerprints_equal(
 }
 
 fn generate_conflict_path(path: &Path) -> PathBuf {
-    let timestamp = Utc::now().format("%Y%m%d%H%M%S");
+    let timestamp = Utc::now().format("%Y%m%d%H%M%S%.3f");
     let stem = path
         .file_stem()
         .and_then(|value| value.to_str())
@@ -583,6 +589,46 @@ fn generate_conflict_path(path: &Path) -> PathBuf {
     let mut conflict_path = path.to_path_buf();
     conflict_path.set_file_name(new_name);
     conflict_path
+}
+
+/// Copies the local bytes next to the conflicted path under a visible
+/// `__conflict__` name so the user never loses one side of a divergence.
+pub(crate) fn create_conflict_copy_for_local(path: &Path) -> Option<PathBuf> {
+    if !path.is_file() {
+        return None;
+    }
+    let mut destination = generate_conflict_path(path);
+    let mut counter = 1;
+    while destination.exists() && counter < 10_000 {
+        let stem = destination
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .unwrap_or("item");
+        let ext = destination.extension().and_then(|value| value.to_str());
+        let mut name = format!("{}_{}", stem, counter);
+        if let Some(ext) = ext {
+            name.push('.');
+            name.push_str(ext);
+        }
+        destination.set_file_name(name);
+        counter += 1;
+    }
+    if destination.exists() {
+        return None;
+    }
+    match fs::copy(path, &destination) {
+        Ok(_) => Some(destination),
+        Err(err) => {
+            tracing::warn!(
+                target: "drive::sync",
+                path = %path.display(),
+                destination = %destination.display(),
+                error = %err,
+                "Failed to create visible conflict copy"
+            );
+            None
+        }
+    }
 }
 
 fn next_child_mode(mode: SyncMode) -> SyncMode {
@@ -981,12 +1027,54 @@ impl Mount {
                         path,
                         Some(ConflictState::Pending),
                     )
-                    .and_then(|entry| {
+                    .and_then(|mut entry| {
+                        // Record the current local snapshot so local edits stay
+                        // visible to the three-way comparison after the row is
+                        // rewritten with remote metadata. Without this the
+                        // non-Windows snapshot check saw "no snapshot" and lost
+                        // track of which side had changed.
+                        if let Ok(info) = LocalFileInfo::from_path(path) {
+                            if info.exists && !info.is_directory {
+                                let mtime = info
+                                    .last_modified
+                                    .and_then(system_time_to_unix_millis);
+                                if let (Some(mtime), Some(size)) = (mtime, info.file_size) {
+                                    entry = entry.with_local_snapshot(mtime, size as i64);
+                                }
+                            }
+                        }
                         self.inventory
                             .upsert(&entry)
                             .context("failed to upsert conflicted inventory metadata")
                     }) {
-                        Ok(_) => {}
+                        Ok(_) => {
+                            if let Some(copy) = create_conflict_copy_for_local(path) {
+                                // The visible backup is a regular new local
+                                // file, so the next sync pass can upload it as
+                                // a separate remote file without overwriting
+                                // either diverged version. It is not tracked
+                                // on the conflicted original path.
+                                tracing::info!(
+                                    target: "drive::sync",
+                                    id = %self.id,
+                                    path = %path.display(),
+                                    conflict_copy = %copy.display(),
+                                    "Preserved local version as visible conflict copy"
+                                );
+                            }
+                            let inventory_id = path
+                                .to_str()
+                                .and_then(|value| {
+                                    self.inventory.query_by_path(value).ok().flatten()
+                                })
+                                .map(|meta| meta.id)
+                                .unwrap_or(0);
+                            crate::utils::toast::send_conflict_toast(
+                                &self.id,
+                                path,
+                                inventory_id,
+                            );
+                        }
                         Err(err) => {
                             tracing::error!(
                                 target: "drive::sync",
@@ -1066,7 +1154,7 @@ impl Mount {
 
                 if let Err(err) = self
                     .task_queue
-                    .enqueue(TaskPayload::upload(path.clone()))
+                    .enqueue_if_absent(TaskPayload::upload(path.clone()))
                     .await
                 {
                     tracing::error!(
@@ -1198,7 +1286,7 @@ impl Mount {
                 );
                 if let Err(err) = self
                     .task_queue
-                    .enqueue(TaskPayload::upload(path.clone()))
+                    .enqueue_if_absent(TaskPayload::upload(path.clone()))
                     .await
                 {
                     tracing::error!(
@@ -1662,20 +1750,13 @@ impl Mount {
         }
 
         if local.is_directory {
+            // Local-only directories always need a remote folder, even when
+            // empty: an empty assets/ tree has no files to probe with, and the
+            // previous hydrated-only guard treated non-placeholder directories
+            // as unpopulated. Walk populated trees, never delete the local
+            // directory as part of creating the remote one.
             let hydrated = local.is_folder_populated();
-            if !hydrated {
-                plan.actions.push(SyncAction::DeleteLocalAndInventory {
-                    path: path.clone(),
-                    skip_if_not_empty: false,
-                });
-                return;
-            }
-
             self.maybe_enqueue_walk_for_directory(path, mode, local, true, hydrated, plan);
-            plan.actions.push(SyncAction::DeleteLocalAndInventory {
-                path: path.clone(),
-                skip_if_not_empty: true,
-            });
             plan.actions
                 .push(SyncAction::CreateRemoteFolderIfExist { path: path.clone() });
             return;
@@ -1708,6 +1789,52 @@ impl Mount {
         inventory: Option<&FileMetadata>,
         plan: &mut SyncPlan,
     ) {
+        // A CLI or future UI can request discarding the local copy in favor of
+        // the remote one by writing `conflict_state = keep_remote`. Reconcile it
+        // through the normal sync planner so deletion goes through the event
+        // blocker instead of racing the filesystem watcher.
+        if inventory
+            .is_some_and(|inv| inv.conflict_state == Some(ConflictState::KeepRemote))
+        {
+            plan.actions.push(SyncAction::DeleteLocalAndInventory {
+                path: path.clone(),
+                skip_if_not_empty: false,
+            });
+            plan.actions.push(SyncAction::CreatePlaceholderAndInventory {
+                path: path.clone(),
+                remote: remote.clone(),
+            });
+            return;
+        }
+
+        // Keep both versions: move the local copy aside to a visible conflict
+        // path and restore the remote version at the original path. The moved
+        // file is untracked, so the watcher/next sync uploads it as a new file.
+        if inventory.is_some_and(|inv| inv.conflict_state == Some(ConflictState::SaveAsNew)) {
+            let conflict_path = generate_conflict_path(path);
+            plan.actions.push(SyncAction::RenameLocalWithConflict {
+                original: path.clone(),
+                renamed: conflict_path,
+            });
+            plan.actions.push(SyncAction::CreatePlaceholderAndInventory {
+                path: path.clone(),
+                remote: remote.clone(),
+            });
+            return;
+        }
+
+        // The user explicitly chose the local copy. Queue an upload even when
+        // the snapshot recorded at conflict time makes the local file look
+        // unchanged; UploadTask notices `override` and omits the version
+        // precondition.
+        if inventory.is_some_and(|inv| inv.conflict_state == Some(ConflictState::Override)) {
+            plan.actions.push(SyncAction::QueueUpload {
+                path: path.clone(),
+                reason: UploadReason::RemoteMismatch,
+            });
+            return;
+        }
+
         let conflicting =
             inventory.is_some_and(|inv| inv.conflict_state == Some(ConflictState::Pending));
 
@@ -1722,38 +1849,6 @@ impl Mount {
         if !local_changed {
             match remote_state {
                 RemoteChange::Unchanged => {}
-                // The remote version moved backwards in time relative to the
-                // last synced state. Verify with content hashes when possible;
-                // otherwise treat it as a conflict instead of silently
-                // overwriting (and dehydrating) local content with an older
-                // remote version.
-                RemoteChange::Older => {
-                    if fingerprints_equal(base_fingerprint.as_ref(), remote_fingerprint.as_ref()) {
-                        tracing::info!(
-                            target: "drive::sync",
-                            id = %self.id,
-                            path = %path.display(),
-                            "Remote version older than base but content identical; refreshing metadata only"
-                        );
-                        plan.actions.push(SyncAction::UpdateInventoryFromRemote {
-                            path: path.clone(),
-                            remote: remote.clone(),
-                            invalidate_all: false,
-                        });
-                    } else {
-                        tracing::warn!(
-                            target: "drive::sync",
-                            id = %self.id,
-                            path = %path.display(),
-                            "Remote version is older than the last synced version; marking as conflict instead of overwriting local content"
-                        );
-                        plan.actions.push(SyncAction::RecordInventoryFromRemote {
-                            path: path.clone(),
-                            remote: remote.clone(),
-                            mark_conflicted: true,
-                        });
-                    }
-                }
                 RemoteChange::Newer => {
                     if fingerprints_equal(base_fingerprint.as_ref(), remote_fingerprint.as_ref()) {
                         // Etag/date moved but content is unchanged: refresh the
@@ -2209,10 +2304,65 @@ mod tests {
     }
 
     #[test]
-    fn remote_change_etag_mismatch_with_older_date_is_older() {
+    fn remote_change_etag_mismatch_with_older_date_is_still_newer() {
         let entry = file_metadata("etag-a", 100);
         let remote = file_response(Some("etag-b"), "1970-01-01T00:01:38Z");
-        assert_eq!(remote_change(&remote, Some(&entry)), RemoteChange::Older);
+        assert_eq!(remote_change(&remote, Some(&entry)), RemoteChange::Newer);
+    }
+
+    #[test]
+    fn remote_change_without_etag_uses_content_hash_before_timestamp() {
+        let mut base = file_metadata("", 100);
+        base.metadata
+            .insert("sha256".to_string(), "a".repeat(64));
+        let mut remote = file_response(None, "1970-01-01T00:01:38Z");
+        remote
+            .metadata
+            .get_or_insert_with(HashMap::new)
+            .insert("sha256".to_string(), "a".repeat(64));
+        assert_eq!(
+            remote_change(&remote, Some(&base)),
+            RemoteChange::Unchanged
+        );
+
+        remote
+            .metadata
+            .get_or_insert_with(HashMap::new)
+            .insert("sha256".to_string(), "b".repeat(64));
+        assert_eq!(remote_change(&remote, Some(&base)), RemoteChange::Newer);
+
+        // Same timestamp but different hash must still count as a change.
+        let same_time = file_response(None, "1970-01-01T00:01:40Z");
+        let mut same_time = same_time;
+        same_time
+            .metadata
+            .get_or_insert_with(HashMap::new)
+            .insert("sha256".to_string(), "b".repeat(64));
+        assert_eq!(remote_change(&same_time, Some(&base)), RemoteChange::Newer);
+    }
+
+    #[test]
+    fn conflict_copy_is_visible_and_does_not_overwrite_existing_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("notes.docx");
+        std::fs::write(&original, b"local-bytes").unwrap();
+        let first = create_conflict_copy_for_local(&original).expect("copy created");
+        assert!(first.exists());
+        assert!(
+            first
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(CONFLICT_PREFIX)
+        );
+        assert_eq!(std::fs::read(&first).unwrap(), b"local-bytes");
+
+        std::fs::write(&original, b"second-bytes").unwrap();
+        let second = create_conflict_copy_for_local(&original).expect("second copy created");
+        assert_ne!(first, second);
+        assert!(second.exists());
+        assert_eq!(std::fs::read(&first).unwrap(), b"local-bytes");
+        assert_eq!(std::fs::read(&second).unwrap(), b"second-bytes");
     }
 
     #[test]

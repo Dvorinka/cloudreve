@@ -258,6 +258,7 @@ impl DriveManager {
             .spawn_remote_event_processor(mount_arc.clone())
             .await;
         mount_arc.spawn_props_refresh_task().await;
+        mount_arc.spawn_conflict_monitor_task().await;
 
         // Spawn initial sync in the background so add_drive returns immediately
         let mount_for_sync = mount_arc.clone();

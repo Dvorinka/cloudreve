@@ -302,11 +302,14 @@ try {
   const selected = humanMode ? "human" : process.env.CR_CI_SCENARIO;
 
   assert(
-    !selected || ["files", "account", "accounts", "operations", "jobs", "human"].includes(selected),
+    !selected ||
+      ["files", "account", "accounts", "operations", "jobs", "human", "sync"].includes(selected),
     "Unknown partial scenario",
   );
 
-  for (const name of selected ? [selected] : ["files", "account", "operations", "accounts"]) {
+  for (const name of selected
+    ? [selected]
+    : ["files", "account", "operations", "accounts", "sync"]) {
     console.log(`Running ${name} against Community ${version}`);
 
     const packet = await import(`./scenarios/${name}.mjs`);

@@ -40,8 +40,13 @@ export interface PendingConflict {
   drive_id: string;
   local_path: string;
   is_folder: boolean;
+  conflict_state: string;
   updated_at: number;
   size: number;
+  local_exists: boolean;
+  local_size?: number;
+  local_updated_at?: number;
+  conflict_copies: string[];
 }
 
 export interface StatusSummary {

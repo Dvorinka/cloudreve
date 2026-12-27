@@ -39,6 +39,10 @@ pub struct UploadSession {
     pub created_at: i64,
     /// Last update timestamp
     pub updated_at: i64,
+    /// Local source mtime in unix milliseconds when this session was created.
+    pub local_mtime: Option<i64>,
+    /// Remote entity version precondition captured when this session was created.
+    pub previous_version: String,
 }
 
 impl UploadSession {
@@ -85,7 +89,37 @@ impl UploadSession {
             updated_at: now,
             credential,
             relay,
+            local_mtime: None,
+            previous_version: String::new(),
         }
+    }
+
+    /// Record resume validation metadata captured at session creation.
+    pub fn with_resume_metadata(
+        mut self,
+        local_mtime: Option<i64>,
+        previous_version: impl Into<String>,
+    ) -> Self {
+        self.local_mtime = local_mtime;
+        self.previous_version = previous_version.into();
+        self
+    }
+
+    /// True when this persisted session can safely resume the given upload.
+    /// A changed local file, target URI, size, or remote precondition must
+    /// never reuse chunks from a previous file version.
+    pub fn can_resume(
+        &self,
+        remote_uri: &str,
+        file_size: u64,
+        local_mtime: Option<i64>,
+        previous_version: &str,
+    ) -> bool {
+        !self.is_expired()
+            && self.remote_uri == remote_uri
+            && self.file_size == file_size
+            && self.local_mtime == local_mtime
+            && self.previous_version == previous_version
     }
 
     /// Calculate number of chunks for a file
@@ -283,5 +317,44 @@ mod policy_type_serde {
     {
         let s = String::deserialize(deserializer)?;
         Ok(PolicyType::from_str(&s))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session() -> UploadSession {
+        UploadSession::new(
+            "task-1".to_string(),
+            "drive-1".to_string(),
+            "/tmp/file.bin".to_string(),
+            "cloudreve://my/file.bin".to_string(),
+            10,
+            UploadCredential {
+                session_id: "session-1".to_string(),
+                expires: Utc::now().timestamp() + 3600,
+                chunk_size: 4,
+                ..Default::default()
+            },
+        )
+        .with_resume_metadata(Some(1_234), "entity-prev")
+    }
+
+    #[test]
+    fn can_resume_requires_matching_file_uri_size_mtime_and_precondition() {
+        let s = session();
+        assert!(s.can_resume("cloudreve://my/file.bin", 10, Some(1_234), "entity-prev"));
+        assert!(!s.can_resume("cloudreve://my/other.bin", 10, Some(1_234), "entity-prev"));
+        assert!(!s.can_resume("cloudreve://my/file.bin", 11, Some(1_234), "entity-prev"));
+        assert!(!s.can_resume("cloudreve://my/file.bin", 10, Some(1_235), "entity-prev"));
+        assert!(!s.can_resume("cloudreve://my/file.bin", 10, Some(1_234), "entity-new"));
+    }
+
+    #[test]
+    fn expired_session_never_resumes() {
+        let mut s = session();
+        s.expires_at = Utc::now().timestamp() - 1;
+        assert!(!s.can_resume("cloudreve://my/file.bin", 10, Some(1_234), "entity-prev"));
     }
 }

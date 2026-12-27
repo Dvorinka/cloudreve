@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/cloudreve/Cloudreve/v4/inventory/types"
 	"github.com/cloudreve/Cloudreve/v4/pkg/cluster/routes"
 	"github.com/cloudreve/Cloudreve/v4/pkg/filemanager/fs"
+	"github.com/cloudreve/Cloudreve/v4/pkg/filemanager/fs/dbfs"
 	"github.com/cloudreve/Cloudreve/v4/pkg/filemanager/manager"
 	"github.com/cloudreve/Cloudreve/v4/pkg/hashid"
 )
@@ -36,8 +38,13 @@ type Store interface {
 	Search(ctx context.Context, p Principal, in searchInput) (listOutput, error)
 	SearchFullText(ctx context.Context, p Principal, in fullTextInput) (fullTextOutput, error)
 	Create(ctx context.Context, p Principal, uri string, folder bool) (fileInfo, error)
-	WriteText(ctx context.Context, p Principal, uri, content string) (fileInfo, error)
+	WriteText(ctx context.Context, p Principal, uri, content, expectedEntity string) (fileInfo, error)
+	UploadFile(ctx context.Context, p Principal, in uploadInput) (fileInfo, error)
 	ReadText(ctx context.Context, p Principal, uri string) (textOutput, error)
+	DownloadFile(ctx context.Context, p Principal, uri string) (binaryOutput, error)
+	ListVersions(ctx context.Context, p Principal, uri string) (versionList, error)
+	PromoteVersion(ctx context.Context, p Principal, uri, version string) error
+	DeleteVersion(ctx context.Context, p Principal, uri, version string) error
 	Rename(ctx context.Context, p Principal, uri, name string) (fileInfo, error)
 	Transfer(ctx context.Context, p Principal, uris []string, dst string, copy bool) error
 	Delete(ctx context.Context, p Principal, uris []string, permanent bool) error
@@ -152,7 +159,7 @@ func (s liveStore) Get(ctx context.Context, p Principal, raw string) (fileInfo, 
 	if err != nil {
 		return fileInfo{}, err
 	}
-	return fileInfoFrom(file), nil
+	return s.fileInfoFrom(file), nil
 }
 
 func (s liveStore) Search(ctx context.Context, p Principal, in searchInput) (listOutput, error) {
@@ -193,7 +200,7 @@ func (s liveStore) SearchFullText(ctx context.Context, p Principal, in fullTextI
 		if len(excerpt) > maxExcerpt {
 			excerpt = excerpt[:maxExcerpt]
 		}
-		out.Hits = append(out.Hits, fullTextHit{File: fileInfoFrom(hit.File), Excerpt: excerpt})
+		out.Hits = append(out.Hits, fullTextHit{File: s.fileInfoFrom(hit.File), Excerpt: excerpt})
 	}
 	return out, nil
 }
@@ -217,16 +224,44 @@ func (s liveStore) Create(ctx context.Context, p Principal, raw string, folder b
 	if err != nil {
 		return fileInfo{}, err
 	}
-	return fileInfoFrom(file), nil
+	return s.fileInfoFrom(file), nil
 }
 
-func (s liveStore) WriteText(ctx context.Context, p Principal, raw, content string) (fileInfo, error) {
+func (s liveStore) WriteText(ctx context.Context, p Principal, raw, content, expectedEntity string) (fileInfo, error) {
 	if len(content) > maxWriteBytes {
 		return fileInfo{}, fmt.Errorf("content exceeds %d bytes", maxWriteBytes)
 	}
 	if !utf8.ValidString(content) {
 		return fileInfo{}, fmt.Errorf("content must be UTF-8 text")
 	}
+	return s.writeBytes(ctx, p, raw, []byte(content), "text/plain; charset=utf-8", expectedEntity)
+}
+
+func (s liveStore) UploadFile(ctx context.Context, p Principal, in uploadInput) (fileInfo, error) {
+	raw := strings.TrimSpace(in.ContentBase64)
+	if raw == "" {
+		return fileInfo{}, fmt.Errorf("content_base64 is required")
+	}
+	if len(in.ContentBase64) > base64.StdEncoding.EncodedLen(maxWriteBytes)+1024 {
+		return fileInfo{}, fmt.Errorf("content_base64 exceeds %d decoded bytes", maxWriteBytes)
+	}
+	data, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil {
+		return fileInfo{}, fmt.Errorf("content_base64 is not valid base64: %w", err)
+	}
+	if len(data) > maxWriteBytes {
+		return fileInfo{}, fmt.Errorf("content exceeds %d bytes", maxWriteBytes)
+	}
+	mime := strings.TrimSpace(in.MimeType)
+	if mime == "" {
+		mime = "application/octet-stream"
+	}
+	return s.writeBytes(ctx, p, in.URI, data, mime, in.ExpectedEntity)
+}
+
+// writeBytes writes bytes through the normal upload pipeline using the
+// expected entity as an optimistic-concurrency precondition when provided.
+func (s liveStore) writeBytes(ctx context.Context, p Principal, raw string, data []byte, mime, expectedEntity string) (fileInfo, error) {
 	uri, err := s.uri(p, raw)
 	if err != nil {
 		return fileInfo{}, err
@@ -237,12 +272,13 @@ func (s liveStore) WriteText(ctx context.Context, p Principal, raw, content stri
 	}
 	defer m.Recycle()
 
-	reader := bytes.NewReader([]byte(content))
+	reader := bytes.NewReader(data)
 	file, err := m.Update(ctx, &fs.UploadRequest{
 		Props: &fs.UploadProps{
-			Uri:      uri,
-			Size:     int64(len(content)),
-			MimeType: "text/plain; charset=utf-8",
+			Uri:             uri,
+			Size:            int64(len(data)),
+			MimeType:        mime,
+			PreviousVersion: strings.TrimSpace(expectedEntity),
 		},
 		Mode:   fs.ModeOverwrite,
 		File:   io.NopCloser(reader),
@@ -251,7 +287,7 @@ func (s liveStore) WriteText(ctx context.Context, p Principal, raw, content stri
 	if err != nil {
 		return fileInfo{}, err
 	}
-	return fileInfoFrom(file), nil
+	return s.fileInfoFrom(file), nil
 }
 
 func (s liveStore) ReadText(ctx context.Context, p Principal, raw string) (textOutput, error) {
@@ -276,7 +312,7 @@ func (s liveStore) ReadText(ctx context.Context, p Principal, raw string) (textO
 		return textOutput{}, fmt.Errorf("file is %d bytes; read_text allows %d. use download_url", file.Size(), maxReadBytes)
 	}
 	if file.PrimaryEntityID() == 0 {
-		return textOutput{File: fileInfoFrom(file), Content: ""}, nil
+		return textOutput{File: s.fileInfoFrom(file), Content: ""}, nil
 	}
 
 	src, err := m.GetEntitySource(ctx, file.PrimaryEntityID())
@@ -295,7 +331,140 @@ func (s liveStore) ReadText(ctx context.Context, p Principal, raw string) (textO
 	if !utf8.Valid(buf) || bytes.IndexByte(buf, 0) >= 0 {
 		return textOutput{}, fmt.Errorf("file is not UTF-8 text; use download_url")
 	}
-	return textOutput{File: fileInfoFrom(file), Content: string(buf)}, nil
+	return textOutput{File: s.fileInfoFrom(file), Content: string(buf)}, nil
+}
+
+func (s liveStore) DownloadFile(ctx context.Context, p Principal, raw string) (binaryOutput, error) {
+	uri, err := s.uri(p, raw)
+	if err != nil {
+		return binaryOutput{}, err
+	}
+	m, err := s.open(p)
+	if err != nil {
+		return binaryOutput{}, err
+	}
+	defer m.Recycle()
+
+	file, err := m.Get(ctx, uri)
+	if err != nil {
+		return binaryOutput{}, err
+	}
+	if file.Type() != types.FileTypeFile {
+		return binaryOutput{}, fmt.Errorf("uri is not a file; use download_url for folders or archives")
+	}
+	if file.Size() > maxReadBytes {
+		return binaryOutput{}, fmt.Errorf("file is %d bytes; download_file allows %d. use download_url for larger files", file.Size(), maxReadBytes)
+	}
+	out := binaryOutput{File: s.fileInfoFrom(file), Encoding: "base64"}
+	if file.PrimaryEntityID() == 0 {
+		return out, nil
+	}
+	src, err := m.GetEntitySource(ctx, file.PrimaryEntityID())
+	if err != nil {
+		return binaryOutput{}, err
+	}
+	defer src.Close()
+
+	buf, err := io.ReadAll(io.LimitReader(src, maxReadBytes+1))
+	if err != nil {
+		return binaryOutput{}, err
+	}
+	if len(buf) > maxReadBytes {
+		return binaryOutput{}, fmt.Errorf("file exceeds %d bytes; use download_url", maxReadBytes)
+	}
+	out.ContentBase64 = base64.StdEncoding.EncodeToString(buf)
+	return out, nil
+}
+
+func entityTypeName(kind types.EntityType) string {
+	switch kind {
+	case types.EntityTypeVersion:
+		return "version"
+	case types.EntityTypeThumbnail:
+		return "thumbnail"
+	case types.EntityTypeLivePhoto:
+		return "live_photo"
+	default:
+		return fmt.Sprintf("type_%d", kind)
+	}
+}
+
+func (s liveStore) ListVersions(ctx context.Context, p Principal, raw string) (versionList, error) {
+	uri, err := s.uri(p, raw)
+	if err != nil {
+		return versionList{}, err
+	}
+	m, err := s.open(p)
+	if err != nil {
+		return versionList{}, err
+	}
+	defer m.Recycle()
+
+	file, err := m.Get(ctx, uri, dbfs.WithFileEntities())
+	if err != nil {
+		return versionList{}, err
+	}
+	if file.Type() != types.FileTypeFile {
+		return versionList{}, fmt.Errorf("uri is not a file")
+	}
+	out := versionList{
+		File:     s.fileInfoFrom(file),
+		Versions: []versionInfo{},
+	}
+	primaryID := file.PrimaryEntityID()
+	encoder := s.dep.HashIDEncoder()
+	for _, entity := range file.Entities() {
+		out.Versions = append(out.Versions, versionInfo{
+			ID:        hashid.EncodeEntityID(encoder, entity.ID()),
+			Type:      entityTypeName(entity.Type()),
+			Size:      entity.Size(),
+			CreatedAt: entity.CreatedAt().UTC().Format(time.RFC3339),
+			Current:   entity.ID() == primaryID,
+		})
+	}
+	return out, nil
+}
+
+func (s liveStore) PromoteVersion(ctx context.Context, p Principal, raw, version string) error {
+	uri, entityID, err := s.prepareVersionTarget(p, raw, version)
+	if err != nil {
+		return err
+	}
+	m, err := s.open(p)
+	if err != nil {
+		return err
+	}
+	defer m.Recycle()
+	return m.SetCurrentVersion(ctx, uri, entityID)
+}
+
+func (s liveStore) DeleteVersion(ctx context.Context, p Principal, raw, version string) error {
+	uri, entityID, err := s.prepareVersionTarget(p, raw, version)
+	if err != nil {
+		return err
+	}
+	m, err := s.open(p)
+	if err != nil {
+		return err
+	}
+	defer m.Recycle()
+	return m.DeleteVersion(ctx, uri, entityID)
+}
+
+func (s liveStore) prepareVersionTarget(p Principal, raw, version string) (*fs.URI, int, error) {
+	uri, err := s.uri(p, raw)
+	if err != nil {
+		return nil, 0, err
+	}
+	version = strings.TrimSpace(version)
+	if version == "" {
+		return nil, 0, fmt.Errorf("version is required; use list_versions")
+	}
+	entityID, err := s.dep.HashIDEncoder().Decode(version, hashid.EntityID)
+	if err != nil {
+		return nil, 0, fmt.Errorf("unknown version id %q; use list_versions", version)
+	}
+	return uri, entityID, nil
 }
 
 func (s liveStore) Rename(ctx context.Context, p Principal, raw, name string) (fileInfo, error) {
@@ -316,7 +485,7 @@ func (s liveStore) Rename(ctx context.Context, p Principal, raw, name string) (f
 	if err != nil {
 		return fileInfo{}, err
 	}
-	return fileInfoFrom(file), nil
+	return s.fileInfoFrom(file), nil
 }
 
 func (s liveStore) Transfer(ctx context.Context, p Principal, raw []string, dstRaw string, copy bool) error {
@@ -513,12 +682,12 @@ func (s liveStore) listAt(ctx context.Context, p Principal, uri *fs.URI, in list
 	}
 	out := listOutput{Files: []fileInfo{}}
 	if parent != nil && !parent.IsNil() {
-		info := fileInfoFrom(parent)
+		info := s.fileInfoFrom(parent)
 		out.Parent = &info
 	}
 	if res != nil {
 		for _, file := range res.Files {
-			out.Files = append(out.Files, fileInfoFrom(file))
+			out.Files = append(out.Files, s.fileInfoFrom(file))
 		}
 		out.Pagination = pageFrom(res.Pagination)
 	}
@@ -533,7 +702,7 @@ func permissionEnabled(p Principal, flag types.GroupPermission) bool {
 	return g.Permissions.Enabled(int(flag))
 }
 
-func fileInfoFrom(file fs.File) fileInfo {
+func (s liveStore) fileInfoFrom(file fs.File) fileInfo {
 	if file == nil || file.IsNil() {
 		return fileInfo{}
 	}
@@ -550,6 +719,9 @@ func fileInfoFrom(file fs.File) fileInfo {
 	}
 	if uri := file.Uri(false); uri != nil {
 		info.URI = uri.String()
+	}
+	if entityID := file.PrimaryEntityID(); entityID > 0 {
+		info.Entity = hashid.EncodeEntityID(s.dep.HashIDEncoder(), entityID)
 	}
 	return info
 }

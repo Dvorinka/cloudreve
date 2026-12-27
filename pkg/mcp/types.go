@@ -5,6 +5,7 @@ package mcp
 
 type fileInfo struct {
 	URI       string `json:"uri" jsonschema:"cloudreve URI of the file or folder."`
+	Entity    string `json:"entity,omitempty" jsonschema:"Current primary entity/version id. Pass it as expected_entity to write_text or upload_file so concurrent edits are rejected instead of overwritten."`
 	Name      string `json:"name" jsonschema:"Display name."`
 	Type      string `json:"type" jsonschema:"file or folder."`
 	Size      int64  `json:"size" jsonschema:"Size in bytes. Folders report 0."`
@@ -62,8 +63,40 @@ type pathInput struct {
 }
 
 type writeInput struct {
-	URI     string `json:"uri" jsonschema:"Destination URI, including the file name. Parent folders must already exist."`
-	Content string `json:"content" jsonschema:"UTF-8 text to write. Overwrites an existing file. Maximum 1 MiB."`
+	URI            string `json:"uri" jsonschema:"Destination URI, including the file name. Parent folders must already exist."`
+	Content        string `json:"content" jsonschema:"UTF-8 text to write. Overwrites an existing file unless expected_entity is supplied. Maximum 1 MiB."`
+	ExpectedEntity string `json:"expected_entity,omitempty" jsonschema:"Entity id last read from get_file or read_text. When set, the write fails with a version conflict if the file changed in the meantime."`
+}
+
+type uploadInput struct {
+	URI            string `json:"uri" jsonschema:"Destination URI, including the file name. Parent folders must already exist."`
+	ContentBase64  string `json:"content_base64" jsonschema:"Base64-encoded file bytes. Maximum 1 MiB decoded. Use the CLI for larger files."`
+	MimeType       string `json:"mime_type,omitempty" jsonschema:"Optional MIME type. Defaults to application/octet-stream."`
+	ExpectedEntity string `json:"expected_entity,omitempty" jsonschema:"Entity id last read from get_file or list_versions. When set, the upload fails with a version conflict if the file changed in the meantime."`
+}
+
+type binaryOutput struct {
+	File          fileInfo `json:"file"`
+	ContentBase64 string   `json:"content_base64" jsonschema:"Base64-encoded file bytes. Decode before use."`
+	Encoding      string   `json:"encoding" jsonschema:"Always base64."`
+}
+
+type versionInfo struct {
+	ID        string `json:"id" jsonschema:"Version id accepted by promote_version."`
+	Type      string `json:"type" jsonschema:"version, thumbnail, or live_photo."`
+	Size      int64  `json:"size" jsonschema:"Size in bytes."`
+	CreatedAt string `json:"created_at" jsonschema:"Creation time in RFC3339."`
+	Current   bool   `json:"current" jsonschema:"Whether this is the current primary version."`
+}
+
+type versionList struct {
+	File     fileInfo      `json:"file"`
+	Versions []versionInfo `json:"versions" jsonschema:"Retained versions, newest first."`
+}
+
+type versionInput struct {
+	URI     string `json:"uri" jsonschema:"File URI."`
+	Version string `json:"version" jsonschema:"Version id returned by list_versions."`
 }
 
 type textOutput struct {

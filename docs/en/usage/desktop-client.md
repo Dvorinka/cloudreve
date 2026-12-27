@@ -74,11 +74,36 @@ This will reconcile the local state with the server, resolving any discrepancies
 
 ### Conflict Resolution {#conflict-resolution}
 
-When a local file version conflicts with the cloud, the client will pop up a notification asking how to resolve the conflict:
+When a local file version conflicts with the cloud, the client preserves a visible
+`__conflict__<timestamp>_<name>` copy next to it, shows a conflict notification, and lists the
+file under **Conflicts** in the tray popup. You can resolve each entry there:
 
-![Conflict resolution](/images/file-conflict.png)
+- **Keep remote**: discard the local copy and restore the remote version.
+- **Overwrite remote**: force-upload the local file over the remote version.
+- **Save as new**: keep the local file under a new name and restore the remote version at the
+  original path.
 
-You can right-click on the conflicting file and select **Cloudreve** > **Resolve conflict** to re-open the conflict resolution dialog.
+Remote content changes are detected by entity/etag and content hash rather than trusting server
+timestamps alone, so document editors or server clock skew no longer create false conflicts.
+When the desktop app is running, the same conflicts can be listed and resolved offline from the
+CLI, which writes resolution requests to the shared inventory that the app reconciles:
+
+```sh
+cr sync status
+cr conflict list
+cr conflict show notes.docx
+cr conflict keep-local notes.docx
+cr conflict keep-remote notes.docx
+cr conflict save-as-new notes.docx
+cr sync reconcile
+cr sync retry --all-failed
+```
+
+`conflict show` lists preserved copies and both sizes; `save-as-new` moves the local copy aside
+instead of discarding it. A failed or cancelled upload/download can be retried from the tray
+popup, with **Retry all failed**, or from `cr sync retry`; interrupted multipart uploads resume
+from persisted chunk progress when the source file is unchanged. `cr sync reconcile` queues
+uploads for locally modified files whose inventory snapshot drifted.
 
 ## Comparison with WebDAV {#comparison-with-webdav}
 

@@ -146,8 +146,12 @@ working if the password changes. The page also copies a client config:
 ```
 
 The token can read, change, and share that user's files. Paths look like `cloudreve://my`
-and `cloudreve://trash`. OAuth tokens need `Files.Read` / `Files.Write` and
-`Shares.Read` / `Shares.Write`. Details: [docs/en/usage/mcp.md](docs/en/usage/mcp.md).
+and `cloudreve://trash`. File tools include `list_files`, `get_file` (stat), `read_text` (cat),
+`download_file`, `download_url`, `write_text`/`upload_file` with optional `expected_entity`
+preconditions, `list_versions`, `promote_version`, `delete_version`, plus search and share tools. A concurrent
+edit returns an actionable version conflict; call `get_file` and retry with the new entity.
+OAuth tokens need `Files.Read` / `Files.Write` and `Shares.Read` / `Shares.Write`.
+Details and examples: [docs/en/usage/mcp.md](docs/en/usage/mcp.md).
 
 ## Build from source
 

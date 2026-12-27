@@ -608,6 +608,25 @@ export default function Popup() {
                     label={summary?.finished_tasks.length ?? 0}
                     sx={{ height: 18, fontSize: "0.68rem", fontVariantNumeric: "tabular-nums" }}
                   />
+                  {(summary?.finished_tasks.some(
+                    (task) => task.status === "Failed",
+                  ) ?? false) && (
+                    <Button
+                      size="small"
+                      variant="text"
+                      onClick={async () => {
+                        try {
+                          await invoke("retry_failed_tasks", { driveId: selectedDrive });
+                          fetchSummary();
+                        } catch (error) {
+                          console.error("Failed to retry failed tasks:", error);
+                        }
+                      }}
+                      sx={{ ml: "auto", py: 0, minHeight: 0 }}
+                    >
+                      {t("popup.retryAllFailed", "Retry failed")}
+                    </Button>
+                  )}
                 </Stack>
                 {summary?.finished_tasks.map((task) => (
                   <TaskItem key={task.id} task={task} />

@@ -17,8 +17,10 @@ import {
   CloudUpload as UploadIcon,
   CloudDownload as DownloadIcon,
   FolderOpen as FolderOpenIcon,
+  Refresh as RefreshIcon,
 } from "@mui/icons-material";
 import { invoke } from "@tauri-apps/api/core";
+import { useState } from "react";
 import TimeAgo from "react-timeago";
 import { useTranslation } from "react-i18next";
 import type { ReactNode } from "react";
@@ -41,6 +43,9 @@ export default function TaskItem({ task, isActive = false, action }: TaskItemPro
   const fileName = getFileName(task.local_path);
   const parentFolderName = getParentFolderName(task.local_path);
   const isFailed = task.status === "Failed";
+  const canRetry = !isActive && (task.status === "Failed" || task.status === "Cancelled");
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
 
   const timeAgoFormatter = (
     value: number,
@@ -52,6 +57,19 @@ export default function TaskItem({ task, isActive = false, action }: TaskItemPro
     }
     const unitKey = value === 1 ? unit : `${unit}s`;
     return t(`timeAgo.${unitKey}${suffix === "ago" ? "Ago" : "FromNow"}`, `${value} ${unitKey} ${suffix}`, { value });
+  };
+
+  const handleRetry = async () => {
+    setRetryError(null);
+    setRetrying(true);
+    try {
+      await invoke("retry_task", { driveId: task.drive_id, taskId: task.id });
+    } catch (error) {
+      console.error("Failed to retry task:", error);
+      setRetryError(String(error));
+    } finally {
+      setRetrying(false);
+    }
   };
 
   const handleShowInExplorer = (e: React.MouseEvent) => {
@@ -108,6 +126,20 @@ export default function TaskItem({ task, isActive = false, action }: TaskItemPro
     <ListItem
       secondaryAction={
         <Stack direction="row" spacing={0.25} alignItems="center">
+          {canRetry && (
+            <Tooltip title={t("popup.retry", "Retry")}>
+              <span>
+                <IconButton
+                  size="small"
+                  disabled={retrying}
+                  onClick={handleRetry}
+                  aria-label={t("popup.retry", "Retry")}
+                >
+                  <RefreshIcon fontSize="small" />
+                </IconButton>
+              </span>
+            </Tooltip>
+          )}
           <Tooltip title={t("settings.openFolder", "Open folder")}>
             <IconButton size="small" onClick={handleShowInExplorer} aria-label={t("settings.openFolder", "Open folder")}>
               <FolderOpenIcon fontSize="small" />
@@ -173,7 +205,11 @@ export default function TaskItem({ task, isActive = false, action }: TaskItemPro
         }
         secondary={
           <Box>
-            {isFailed && task.error ? (
+            {retryError ? (
+              <Typography variant="caption" color="error" component="span" display="block">
+                {retryError}
+              </Typography>
+            ) : isFailed && task.error ? (
               <Typography variant="caption" color="error" component="span">
                 {task.error}
               </Typography>

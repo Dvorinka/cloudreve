@@ -34,7 +34,13 @@ cr auth login --server https://cloud.example --email you@example.com
 cr ls /my/
 cr mkdir /my/Documents
 cr cp local:./report.pdf /my/Documents/
+cr cp local:./assets /my/assets --recursive --overwrite
 cr cp /my/Documents/report.pdf local:./downloaded.pdf
+cr sync status
+cr sync reconcile
+cr conflict show notes.docx
+cr conflict keep-local notes.docx
+cr conflict save-as-new notes.docx
 ```
 
 Passwords are prompted securely. Remote paths start at `/my/`; local paths use `local:`.

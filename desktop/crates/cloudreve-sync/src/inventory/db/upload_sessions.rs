@@ -49,6 +49,47 @@ impl InventoryDb {
             .transpose()
     }
 
+    /// Persist updated session progress and ownership metadata after a chunk or
+    /// a failed/cancelled attempt so a later task can resume the same session.
+    pub fn update_upload_session(&self, session: &crate::uploader::UploadSession) -> Result<()> {
+        let mut conn = self.connection()?;
+        let chunk_progress = serde_json::to_string(&session.chunk_progress)
+            .context("Failed to serialize upload chunk progress")?;
+        diesel::update(upload_sessions_dsl::upload_sessions)
+            .filter(upload_sessions_dsl::id.eq(&session.id))
+            .set((
+                upload_sessions_dsl::task_id.eq(&session.task_id),
+                upload_sessions_dsl::chunk_progress.eq(chunk_progress),
+                upload_sessions_dsl::updated_at.eq(session.updated_at),
+                upload_sessions_dsl::local_mtime.eq(session.local_mtime),
+                upload_sessions_dsl::previous_version.eq(&session.previous_version),
+            ))
+            .execute(&mut conn)
+            .context("Failed to update upload session")?;
+        Ok(())
+    }
+
+    /// Per-chunk durable progress update used while chunks are still in flight.
+    pub fn update_upload_session_progress(
+        &self,
+        session_id: &str,
+        chunk_progress: &[crate::uploader::ChunkProgress],
+        updated_at: i64,
+    ) -> Result<()> {
+        let mut conn = self.connection()?;
+        let chunk_progress = serde_json::to_string(chunk_progress)
+            .context("Failed to serialize upload chunk progress")?;
+        diesel::update(upload_sessions_dsl::upload_sessions)
+            .filter(upload_sessions_dsl::id.eq(session_id))
+            .set((
+                upload_sessions_dsl::chunk_progress.eq(chunk_progress),
+                upload_sessions_dsl::updated_at.eq(updated_at),
+            ))
+            .execute(&mut conn)
+            .context("Failed to update upload session progress")?;
+        Ok(())
+    }
+
     /// Delete upload session
     pub fn delete_upload_session(&self, session_id: &str) -> Result<()> {
         let mut conn = self.connection()?;
@@ -111,6 +152,8 @@ pub(crate) struct UploadSessionQueryRow {
     pub expires_at: i64,
     pub created_at: i64,
     pub updated_at: i64,
+    pub local_mtime: Option<i64>,
+    pub previous_version: String,
 }
 
 #[derive(Insertable)]
@@ -130,6 +173,8 @@ struct UploadSessionRow {
     expires_at: i64,
     created_at: i64,
     updated_at: i64,
+    local_mtime: Option<i64>,
+    previous_version: String,
 }
 
 impl UploadSessionRow {
@@ -160,6 +205,8 @@ impl UploadSessionRow {
             expires_at: session.expires_at,
             created_at: session.created_at,
             updated_at: session.updated_at,
+            local_mtime: session.local_mtime,
+            previous_version: session.previous_version.clone(),
         })
     }
 }
@@ -196,7 +243,64 @@ impl TryFrom<UploadSessionQueryRow> for crate::uploader::UploadSession {
         session.encrypt_metadata = encrypt_metadata;
         session.created_at = row.created_at;
         session.updated_at = row.updated_at;
+        session.local_mtime = row.local_mtime;
+        session.previous_version = row.previous_version;
 
         Ok(session)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::uploader::{ChunkProgress, UploadSession};
+    use cloudreve_api::models::explorer::UploadCredential;
+
+    fn session() -> UploadSession {
+        UploadSession::new(
+            "task-1".to_string(),
+            "drive-1".to_string(),
+            "/tmp/file.bin".to_string(),
+            "cloudreve://my/file.bin".to_string(),
+            8,
+            UploadCredential {
+                session_id: "session-1".to_string(),
+                expires: chrono::Utc::now().timestamp() + 3600,
+                chunk_size: 4,
+                ..Default::default()
+            },
+        )
+        .with_resume_metadata(Some(5_678), "entity-prev")
+    }
+
+    #[test]
+    fn upload_session_roundtrips_resume_metadata_and_progress_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = InventoryDb::with_path(dir.path().join("meta.db")).unwrap();
+        let mut s = session();
+        db.insert_upload_session(&s).unwrap();
+
+        let loaded = db.get_upload_session_by_path("/tmp/file.bin").unwrap().unwrap();
+        assert_eq!(loaded.local_mtime, Some(5_678));
+        assert_eq!(loaded.previous_version, "entity-prev");
+        assert_eq!(loaded.num_chunks(), 2);
+
+        let mut progress = vec![ChunkProgress::new(0), ChunkProgress::new(1)];
+        progress[0].loaded = 4;
+        progress[0].etag = Some("etag-0".to_string());
+        db.update_upload_session_progress("session-1", &progress, 1_700_000_001)
+            .unwrap();
+
+        s.task_id = "task-2".to_string();
+        s.chunk_progress = progress;
+        s.updated_at = 1_700_000_002;
+        db.update_upload_session(&s).unwrap();
+
+        let reloaded = db.get_upload_session_by_path("/tmp/file.bin").unwrap().unwrap();
+        assert_eq!(reloaded.task_id, "task-2");
+        assert_eq!(reloaded.pending_chunks(), vec![1]);
+        assert_eq!(reloaded.updated_at, 1_700_000_002);
+        assert_eq!(reloaded.local_mtime, Some(5_678));
+        assert_eq!(reloaded.previous_version, "entity-prev");
     }
 }

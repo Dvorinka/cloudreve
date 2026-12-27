@@ -3,6 +3,7 @@ import { files } from "./files.mjs";
 import { account } from "./account.mjs";
 import { operations } from "./operations.mjs";
 import { accounts } from "./accounts.mjs";
+import { sync } from "./sync.mjs";
 
 // Repeat only read operations for structured assertions. Every mutation executes once,
 // through the installed CLI in human mode; created IDs come from independent reads.
@@ -165,6 +166,7 @@ export async function human(c) {
   await account(context);
   await operations(context);
   await accounts(context);
+  await sync(context);
 
   for (const [path, args] of [
     ["ls", [c.path("files")]],

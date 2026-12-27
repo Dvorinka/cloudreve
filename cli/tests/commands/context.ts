@@ -253,6 +253,76 @@ export function context(argv: string[] = []) {
     },
     editText: vi.fn(async (text: string) => text),
     localTree: { scanLocalTree: vi.fn(), assertLocalEntry: vi.fn() },
+    sync: {
+      status: vi.fn(async () => ({
+        database: { path: "/tmp/meta.db", exists: true, drives_path: "/tmp/drives.json" },
+        drives: [],
+        conflicts: [],
+        tasks: { active: [], failed: [], cancelled: [], recent: [] },
+        drift: { checked: 0, truncated: false, entries: [] },
+        issues: {
+          pending_conflicts: 0,
+          failed_tasks: 0,
+          cancelled_tasks: 0,
+          modified_local: 0,
+          missing_local: 0,
+        },
+      })),
+      listConflicts: vi.fn(async () => []),
+      getConflict: vi.fn(async (target: string) => ({
+        id: 1,
+        drive_id: "drive",
+        local_path: target,
+        conflict_state: "pending",
+        is_folder: false,
+        size: 0,
+        updated_at: 0,
+        local_exists: true,
+        conflict_copies: [],
+      })),
+      resolveConflict: vi.fn(
+        async (target: string, action: "keep-local" | "keep-remote" | "save-as-new") => ({
+          conflict: {
+            id: 1,
+            drive_id: "drive",
+            local_path: target,
+            conflict_state: "pending",
+            is_folder: false,
+            size: 0,
+            updated_at: 0,
+            local_exists: true,
+            conflict_copies: [],
+          },
+          action,
+          conflict_state:
+            action === "keep-local"
+              ? "override"
+              : action === "keep-remote"
+                ? "keep_remote"
+                : "save_as_new",
+          ...(action === "keep-local" ? { upload_task_id: "task" } : {}),
+          note: "resolved",
+        }),
+      ),
+      listTasks: vi.fn(async () => []),
+      retryTasks: vi.fn(async (options: { ids?: string[] }) => ({
+        retried: options.ids?.length ?? 0,
+        skipped: 0,
+        outcomes: (options.ids ?? []).map((id) => ({
+          id,
+          status: "queued",
+          local_path: `/tmp/${id}`,
+          task_type: "upload",
+        })),
+      })),
+      reconcileDrift: vi.fn(async () => ({
+        checked: 0,
+        truncated: false,
+        queued: [],
+        skipped_conflicts: 0,
+        missing_local: 0,
+      })),
+    },
     bytes: {
       assertPartialName: vi.fn(),
       downloadUrl: vi.fn(async () => ({

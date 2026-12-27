@@ -54,6 +54,43 @@ impl InventoryDb {
         Ok(())
     }
 
+    /// Reset a failed/cancelled task back to pending so it can be dispatched again.
+    pub fn requeue_task(&self, task_id: &str) -> Result<bool> {
+        let mut conn = self.connection()?;
+        let now = Utc::now().timestamp();
+        let rows = diesel::update(
+            task_queue_dsl::task_queue
+                .filter(task_queue_dsl::id.eq(task_id))
+                .filter(task_queue_dsl::status.eq_any(vec![
+                    TaskStatus::Failed.as_str().to_string(),
+                    TaskStatus::Cancelled.as_str().to_string(),
+                ])),
+        )
+        .set((
+            task_queue_dsl::status.eq(TaskStatus::Pending.as_str()),
+            task_queue_dsl::progress.eq(0.0),
+            task_queue_dsl::processed_bytes.eq(0i64),
+            task_queue_dsl::error.eq(None::<String>),
+            task_queue_dsl::updated_at.eq(now),
+        ))
+        .execute(&mut conn)
+        .context("Failed to requeue task")?;
+        Ok(rows > 0)
+    }
+
+    /// List task records by exact ids.
+    pub fn list_tasks_by_ids(&self, ids: &[String]) -> Result<Vec<TaskRecord>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut conn = self.connection()?;
+        let rows = task_queue_dsl::task_queue
+            .filter(task_queue_dsl::id.eq_any(ids))
+            .load::<TaskRow>(&mut conn)
+            .context("Failed to query tasks by id")?;
+        rows.into_iter().map(TaskRecord::try_from).collect()
+    }
+
     /// List task queue records with optional filters
     pub fn list_tasks(
         &self,
