@@ -368,3 +368,234 @@ it("queues uploads for locally modified drift while skipping conflicts and missi
   db2.close();
   expect(task).toEqual({ task_type: "upload", status: "pending", local_path: localModified });
 });
+
+it("validates sync command flags and optional filters", async () => {
+  const f = fixture();
+
+  const invalidState = wired(["conflict", "list"], f.dbPath, f.drivesPath);
+
+  invalidState.c.inv.flags.state = "bogus";
+
+  await expect(conflictList(invalidState.c)).rejects.toThrow("--state");
+
+  const all = wired(["conflict", "list"], f.dbPath, f.drivesPath);
+
+  expect(await conflictList(all.c)).toHaveLength(1);
+
+  const combined = wired(
+    ["conflict", "resolve", "notes.docx", "--keep-local"],
+    f.dbPath,
+    f.drivesPath,
+  );
+
+  await expect(conflictResolve(combined.c, "keep-local")).rejects.toThrow("Do not combine");
+
+  const keepRemote = wired(
+    ["conflict", "resolve", "notes.docx", "--keep-remote"],
+    f.dbPath,
+    f.drivesPath,
+  );
+
+  expect(await conflictResolve(keepRemote.c)).toMatchObject({ conflict_state: "keep_remote" });
+
+  const saveAsNew = wired(
+    ["conflict", "resolve", "notes.docx", "--save-as-new"],
+    f.dbPath,
+    f.drivesPath,
+  );
+
+  expect(await conflictResolve(saveAsNew.c)).toMatchObject({ conflict_state: "save_as_new" });
+
+  const badStatus = wired(["sync", "tasks"], f.dbPath, f.drivesPath);
+
+  badStatus.c.inv.flags.status = "nope";
+
+  await expect(syncTasks(badStatus.c)).rejects.toThrow("--status");
+
+  const allTasks = wired(["sync", "tasks"], f.dbPath, f.drivesPath);
+
+  expect((await syncTasks(allTasks.c)).length).toBeGreaterThan(0);
+});
+
+it("reports missing databases across conflict and sync operations plus default paths", async () => {
+  const root = mkdtempSync(join(tmpdir(), "cr-sync-missing-"));
+
+  roots.push(root);
+
+  const dbPath = join(root, "missing.db");
+  const drivesPath = join(root, "missing-drives.json");
+  const store = new SyncStore(dbPath, drivesPath);
+
+  await expect(store.listConflicts()).rejects.toThrow("not found");
+  await expect(store.getConflict("x")).rejects.toThrow("not found");
+  await expect(store.retryTasks({ allFailed: true })).rejects.toThrow("not found");
+  await expect(store.reconcileDrift()).rejects.toThrow("not found");
+  await expect(store.resolveConflict("x", "keep-local")).rejects.toThrow("not found");
+
+  const defaults = new SyncStore();
+
+  expect(defaults.dbPath).toContain(".cloudreve");
+  expect(defaults.drivesPath).toContain("drives.json");
+});
+
+it("handles malformed drive configs, missing drives, directories, missing files and extensionless conflict copies", async () => {
+  const f = fixture();
+  const directory = join(f.root, "folder-conflict");
+  const missing = join(f.root, "missing-conflict");
+  const noExt = join(f.root, "README");
+
+  mkdirSync(directory);
+  writeFileSync(noExt, "readme");
+  writeFileSync(join(f.root, "__conflict__20260101000000_README"), "copy");
+  writeFileSync(join(f.root, "__conflict__20260101000000_root"), "root-copy");
+
+  const db = new DatabaseSync(f.dbPath);
+
+  const insert = db.prepare(
+    "INSERT INTO file_metadata (drive_id, is_folder, local_path, created_at, updated_at, etag, metadata, permissions, shared, size, conflict_state, local_updated_at, local_size) VALUES (?, 0, ?, 1, 2, 'etag', '{}', '', 0, 3, 'pending', 1, 3)",
+  );
+
+  insert.run("unknown-drive", directory);
+  insert.run("drive-1", missing);
+  insert.run("drive-1", noExt);
+  insert.run("drive-1", "/");
+  db.close();
+
+  writeFileSync(f.drivesPath, "not json");
+
+  const broken = wired(["sync", "status"], f.dbPath, f.drivesPath);
+  const brokenStatus = await syncStatus(broken.c);
+
+  expect(brokenStatus.drives).toEqual([]);
+
+  expect(brokenStatus.conflicts.find((item) => item.local_path === directory)).toMatchObject({
+    local_exists: true,
+    is_folder: false,
+  });
+
+  expect(brokenStatus.conflicts.find((item) => item.local_path === missing)?.local_exists).toBe(
+    false,
+  );
+
+  expect(brokenStatus.conflicts.find((item) => item.local_path === noExt)?.conflict_copies).toEqual(
+    [join(f.root, "__conflict__20260101000000_README")],
+  );
+
+  expect(brokenStatus.conflicts.find((item) => item.local_path === "/")?.conflict_copies).toEqual(
+    [],
+  );
+
+  writeFileSync(f.drivesPath, JSON.stringify({ drives: [{ id: "drive-1" }] }));
+
+  const unnamed = await new SyncStore(f.dbPath, f.drivesPath).status();
+
+  expect(unnamed.drives).toEqual([{ id: "drive-1", name: "drive-1" }]);
+
+  writeFileSync(f.drivesPath, JSON.stringify({ drives: "bad" }));
+
+  expect((await new SyncStore(f.dbPath, f.drivesPath).status()).drives).toEqual([]);
+});
+
+it("reconciles all-cancelled retries, skips active drift paths, and handles direct retry validation", async () => {
+  const f = fixture();
+  const db = new DatabaseSync(f.dbPath);
+
+  db.prepare(
+    "INSERT INTO task_queue (id, drive_id, task_type, local_path, status, error, created_at, updated_at) VALUES ('cancelled-1', 'drive-1', 'download', ?, 'cancelled', NULL, 1, 2)",
+  ).run(join(f.root, "cancel.bin"));
+
+  const localDrift = join(f.root, "active-drift.txt");
+
+  writeFileSync(localDrift, "new");
+
+  db.prepare(
+    "INSERT INTO file_metadata (drive_id, is_folder, local_path, created_at, updated_at, etag, metadata, permissions, shared, size, conflict_state, local_updated_at, local_size) VALUES ('drive-1', 0, ?, 1, 2, 'e', '{}', '', 0, 3, NULL, 1, 1)",
+  ).run(localDrift);
+
+  db.prepare(
+    "INSERT INTO task_queue (id, drive_id, task_type, local_path, status, error, created_at, updated_at) VALUES ('active-drift', 'drive-1', 'upload', ?, 'running', NULL, 1, 2)",
+  ).run(localDrift);
+
+  db.close();
+
+  const store = new SyncStore(f.dbPath, f.drivesPath);
+  const retried = await store.retryTasks({ allCancelled: true });
+
+  expect(retried.retried).toBe(1);
+  await expect(store.retryTasks({})).rejects.toThrow("Choose task IDs");
+
+  await expect(store.retryTasks({ ids: ["cancelled-1"], allFailed: true })).rejects.toThrow(
+    "Choose either",
+  );
+
+  const reconciled = await store.reconcileDrift();
+
+  expect(reconciled.queued).toEqual([]);
+  expect(reconciled.missing_local).toBe(0);
+});
+
+it("detects ambiguous conflicts by suffix and exact path disambiguation, and reports empty inventories", async () => {
+  const f = fixture();
+  const otherDir = join(f.root, "other");
+
+  mkdirSync(otherDir);
+
+  const other = join(otherDir, "notes.docx");
+
+  writeFileSync(other, "other");
+
+  const db = new DatabaseSync(f.dbPath);
+
+  db.prepare(
+    "INSERT INTO file_metadata (drive_id, is_folder, local_path, created_at, updated_at, etag, metadata, permissions, shared, size, conflict_state, local_updated_at, local_size) VALUES ('drive-1', 0, ?, 1, 2, 'e', '{}', '', 0, 5, 'pending', 1, 5)",
+  ).run(other);
+
+  db.close();
+
+  const ambiguous = wired(["conflict", "show", "notes.docx"], f.dbPath, f.drivesPath);
+
+  await expect(conflictShow(ambiguous.c)).rejects.toThrow("Multiple conflicts");
+
+  const exact = wired(["conflict", "show", other], f.dbPath, f.drivesPath);
+
+  expect((await conflictShow(exact.c)).local_path).toBe(other);
+
+  const db2 = new DatabaseSync(f.dbPath);
+
+  db2.exec("UPDATE file_metadata SET conflict_state = NULL");
+  db2.close();
+
+  const none = wired(["conflict", "list"], f.dbPath, f.drivesPath);
+
+  expect(await conflictList(none.c)).toEqual([]);
+
+  const showNone = wired(["conflict", "show", "anything"], f.dbPath, f.drivesPath);
+
+  await expect(conflictShow(showNone.c)).rejects.toThrow("No conflicts found");
+});
+
+it("marks drift scans truncated when more than 500 tracked files need checking", async () => {
+  const f = fixture();
+  const db = new DatabaseSync(f.dbPath);
+
+  db.exec("BEGIN");
+
+  const insert = db.prepare(
+    "INSERT INTO file_metadata (drive_id, is_folder, local_path, created_at, updated_at, etag, metadata, permissions, shared, size, conflict_state, local_updated_at, local_size) VALUES ('drive-1', 0, ?, 1, 2, 'e', '{}', '', 0, 3, NULL, 1, 1)",
+  );
+
+  for (let index = 0; index < 501; index++) {
+    const path = join(f.root, `drift-${index}.txt`);
+
+    writeFileSync(path, "x");
+    insert.run(path);
+  }
+
+  db.exec("COMMIT");
+  db.close();
+
+  const report = await new SyncStore(f.dbPath, f.drivesPath).status();
+
+  expect(report.drift.checked).toBe(500);
+  expect(report.drift.truncated).toBe(true);
+});
