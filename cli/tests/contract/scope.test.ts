@@ -23,6 +23,12 @@ const expected = [
   "auth status",
   "auth switch",
   "cat",
+  "conflict keep-local",
+  "conflict keep-remote",
+  "conflict list",
+  "conflict resolve",
+  "conflict save-as-new",
+  "conflict show",
   "cp",
   "diagnostics",
   "edit",
@@ -56,6 +62,10 @@ const expected = [
   "share update",
   "share view",
   "stat",
+  "sync reconcile",
+  "sync retry",
+  "sync status",
+  "sync tasks",
   "tag add",
   "tag remove",
   "tag rename",
@@ -147,7 +157,7 @@ const retired = [
   "viewer session",
 ] as const;
 
-it("exposes exactly the declared 75 command paths", () => {
+it("exposes exactly the declared 85 command paths", () => {
   expect(commandPaths().sort()).toEqual([...expected]);
 });
 

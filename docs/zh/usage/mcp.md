@@ -52,11 +52,16 @@ POST /api/v4/mcp
 | `get_file` | 文件或文件夹的元数据 |
 | `search_files` | 在目录下按名称搜索 |
 | `search_full_text` | 站点开启全文索引后搜索文件内容 |
-| `read_text` | 读取不超过 256 KiB 的 UTF-8 文件 |
+| `read_text` | 读取不超过 256 KiB 的 UTF-8 文件并返回 `entity` |
+| `download_file` | 以内联 base64 下载不超过 256 KiB 的文件 |
 | `download_url` | 临时下载地址 |
 | `create_folder` | 创建文件夹，URI 包含新名称 |
 | `create_file` | 创建空文件，URI 包含新名称 |
-| `write_text` | 写入或覆盖 UTF-8 文本，最大 1 MiB |
+| `write_text` | 写入或覆盖 UTF-8 文本，最大 1 MiB；可传 `expected_entity` 乐观锁 |
+| `upload_file` | 上传 base64 字节，最大 1 MiB；可传 `expected_entity` 乐观锁 |
+| `list_versions` | 列出保留的历史版本及其 id，并标记当前版本 |
+| `promote_version` | 将某个历史版本设为当前版本 |
+| `delete_version` | 永久删除一个保留的历史版本（当前版本不可删除） |
 | `rename_file` | 重命名一个文件或文件夹 |
 | `move_files` | 移动到目录 |
 | `copy_files` | 复制到目录 |
@@ -67,4 +72,8 @@ POST /api/v4/mcp
 | `create_share` | 创建分享；私密分享同时返回密码 |
 | `delete_shares` | 删除分享，id 来自 `create_share` 和 `list_shares` |
 
-先调用 `whoami`。`read_text` 和 `write_text` 只处理较小的 UTF-8 文件，更大或二进制文件请使用 `download_url`。
+先调用 `whoami`。文件响应都会带 `entity`，将其作为 `expected_entity` 传给
+`write_text`/`upload_file`，可避免覆盖其他编辑者或桌面同步刚写入的版本；遇到版本冲突时先
+`get_file` 再重试。`read_text` 和 `write_text` 只处理较小的 UTF-8 文件，更大或二进制文件请使用
+`download_file`/`download_url`/`upload_file`。历史版本可用 `list_versions`、`promote_version` 与
+`delete_version` 管理。

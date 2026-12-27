@@ -23,6 +23,7 @@ export function errorResult(
     correlationId?: string;
     outcomes?: unknown;
     locks?: unknown;
+    hint?: string;
     phase?: "persistence" | "revocation";
   };
 } {
@@ -47,6 +48,16 @@ export function errorResult(
 
   const conflicts = lockConflicts(error);
   const auth = value?.phase !== "revocation" && [401, 40020].includes(Number(value?.code));
+  const code = Number(value?.code ?? (value as { apiCode?: number })?.apiCode);
+
+  const hint =
+    code === 40076
+      ? "Remote file changed since it was read; re-read it and retry with the current version."
+      : code === 40073 || code === 40075
+        ? "File is locked by another editor or upload session; wait for the lock to clear or unlock explicitly."
+        : code === 40004
+          ? "Destination already exists or collided with a different type; choose another path or use --overwrite where supported."
+          : undefined;
 
   return {
     status: auth ? 4 : 1,
@@ -62,6 +73,7 @@ export function errorResult(
           : error instanceof Error
             ? String(safe(error.message))
             : "Operation failed",
+      ...(hint ? { hint } : {}),
       ...(conflicts.length
         ? {
             locks: conflicts.map((conflict) =>

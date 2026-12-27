@@ -50,6 +50,9 @@ pub struct TaskQueue {
     task_handles: DashMap<String, JoinHandle<()>>,
     /// Maps task_id to local_path for running tasks, used for path-based cancellation
     task_paths: DashMap<String, String>,
+    /// Task IDs already dispatched or being scheduled by this queue instance.
+    known_tasks: DashMap<String, ()>,
+    reconcile_handle: Mutex<Option<JoinHandle<()>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,9 +104,20 @@ impl TaskQueue {
             progress: Arc::new(DashMap::new()),
             task_handles: DashMap::new(),
             task_paths: DashMap::new(),
+            known_tasks: DashMap::new(),
+            reconcile_handle: Mutex::new(None),
         });
 
         queue.spawn_dispatcher(command_rx).await;
+        queue.spawn_reconcile_loop().await;
+        if let Err(err) = queue.inventory.delete_expired_upload_sessions() {
+            warn!(
+                target: "tasks::queue",
+                drive = %queue.drive_id,
+                error = %err,
+                "Failed to clean up expired upload sessions"
+            );
+        }
         if let Err(err) = queue.resume_incomplete_tasks().await {
             warn!(
                 target: "tasks::queue",
@@ -202,11 +216,130 @@ impl TaskQueue {
     }
 
     fn dispatch_task(&self, task_id: String, payload: TaskPayload) -> Result<()> {
+        // Idempotent: a pending task may be observed both by the enqueue path
+        // and by the reconciliation loop (or written by the CLI). Only dispatch
+        // one instance per task id in this queue process.
+        if self.known_tasks.insert(task_id.clone(), ()).is_some() {
+            return Ok(());
+        }
         let command = QueueCommand::Enqueue(QueuedTask { task_id, payload });
-        self.command_tx
-            .send(command)
-            .context("Task dispatcher closed")?;
+        if let Err(err) = self.command_tx.send(command) {
+            return Err(err).context("Task dispatcher closed");
+        }
         Ok(())
+    }
+
+    async fn spawn_reconcile_loop(self: &Arc<Self>) {
+        let queue = Arc::clone(self);
+        let handle = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(5));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                if queue.shutting_down.load(Ordering::SeqCst) {
+                    break;
+                }
+                if let Err(err) = queue.reconcile_pending_tasks().await {
+                    warn!(
+                        target: "tasks::queue",
+                        drive = %queue.drive_id,
+                        error = %err,
+                        "Failed to reconcile pending tasks from inventory"
+                    );
+                }
+            }
+        });
+        *self.reconcile_handle.lock().await = Some(handle);
+    }
+
+    /// Dispatch pending tasks written to the inventory by external callers
+    /// (for example `cr conflict keep-local` enqueues an upload task while the
+    /// desktop app is running).
+    async fn reconcile_pending_tasks(self: &Arc<Self>) -> Result<()> {
+        let records = self.inventory.list_tasks(
+            Some(&self.drive_id),
+            Some(&[TaskStatus::Pending]),
+        )?;
+        for record in records {
+            if self.known_tasks.contains_key(&record.id)
+                || self.task_handles.contains_key(&record.id)
+                || self.task_paths.contains_key(&record.id)
+            {
+                continue;
+            }
+            let payload = match Self::payload_from_record(&record) {
+                Ok(payload) => payload,
+                Err(err) => {
+                    warn!(
+                        target: "tasks::queue",
+                        drive = %self.drive_id,
+                        task_id = %record.id,
+                        error = %err,
+                        "Failed to build payload for externally queued task"
+                    );
+                    continue;
+                }
+            };
+            if let Err(err) = self.dispatch_task(record.id.clone(), payload) {
+                warn!(
+                    target: "tasks::queue",
+                    drive = %self.drive_id,
+                    task_id = %record.id,
+                    error = %err,
+                    "Failed to dispatch externally queued task"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Reset one failed/cancelled task to pending and run it again.
+    pub async fn retry_task(&self, task_id: &str) -> Result<()> {
+        let records = self.inventory.list_tasks_by_ids(&[task_id.to_string()])?;
+        let record = records
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow!("Task {} not found", task_id))?;
+        if !matches!(record.status, TaskStatus::Failed | TaskStatus::Cancelled) {
+            return Err(anyhow!("Only failed or cancelled tasks can be retried"));
+        }
+        if !self.inventory.requeue_task(task_id)? {
+            return Err(anyhow!("Task {} could not be requeued", task_id));
+        }
+        let payload = Self::payload_from_record(&record)?;
+        self.dispatch_task(record.id, payload)
+    }
+
+    /// Reset every failed task for this drive and dispatch them again.
+    /// Cancelled tasks are left alone because cancellation may be intentional;
+    /// they can still be retried individually.
+    pub async fn retry_failed_tasks(&self) -> Result<usize> {
+        let records = self
+            .inventory
+            .list_tasks(Some(&self.drive_id), Some(&[TaskStatus::Failed]))?;
+        let mut retried = 0usize;
+        for record in records {
+            if !self.inventory.requeue_task(&record.id)? {
+                continue;
+            }
+            let payload = match Self::payload_from_record(&record) {
+                Ok(payload) => payload,
+                Err(err) => {
+                    warn!(
+                        target: "tasks::queue",
+                        drive = %self.drive_id,
+                        task_id = %record.id,
+                        error = %err,
+                        "Failed to build payload for retried task"
+                    );
+                    continue;
+                }
+            };
+            if self.dispatch_task(record.id.clone(), payload).is_ok() {
+                retried += 1;
+            }
+        }
+        Ok(retried)
     }
 
     pub async fn persist_progress(
@@ -241,10 +374,15 @@ impl TaskQueue {
             handle.abort();
         }
 
+        if let Some(handle) = self.reconcile_handle.lock().await.take() {
+            handle.abort();
+        }
+
         self.cancel_running_tasks().await;
         self.task_handles.clear();
         self.task_paths.clear();
         self.progress.clear();
+        self.known_tasks.clear();
     }
 
     /// Cancel all tasks for a given path or its descendants.
@@ -294,6 +432,7 @@ impl TaskQueue {
                     "Aborted running task"
                 );
             }
+            self.known_tasks.remove(&task_id);
             self.task_paths.remove(&task_id);
             self.progress.remove(&task_id);
         }
@@ -371,6 +510,7 @@ impl TaskQueue {
                     // Semaphore closed during shutdown; leave the row pending
                     // so resume_incomplete_tasks picks it up on next launch.
                     queue.task_handles.remove(&handle_task_id);
+                    queue.known_tasks.remove(&handle_task_id);
                     return;
                 }
             };
@@ -490,7 +630,7 @@ impl TaskQueue {
                     &task.task_id,
                     TaskUpdate {
                         status: Some(TaskStatus::Failed),
-                        error: Some(Some(format!("{:?}", err))),
+                        error: Some(Some(format!("{err:#}"))),
                         ..Default::default()
                     },
                 ) {
@@ -783,6 +923,7 @@ impl TaskQueue {
     async fn cleanup_task_entry(&self, task_id: &str) {
         self.progress.remove(task_id);
         self.task_paths.remove(task_id);
+        self.known_tasks.remove(task_id);
     }
 
     async fn resume_incomplete_tasks(self: &Arc<Self>) -> Result<()> {
@@ -870,6 +1011,7 @@ impl TaskQueue {
 
             self.progress.remove(&task_id);
             self.task_paths.remove(&task_id);
+            self.known_tasks.remove(&task_id);
         }
     }
 

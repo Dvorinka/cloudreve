@@ -122,51 +122,76 @@ impl Uploader {
     /// - Reporting progress
     /// - Persisting state for resumability
     /// - Completing the upload
+    /// Try to resume an interrupted upload session, or create a new one.
     pub async fn upload<P: ProgressCallback + 'static>(
         &self,
         params: UploadParams,
         progress: P,
     ) -> Result<()> {
+        let local_mtime = std::fs::metadata(&params.local_path)
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|time| {
+                time.duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .map(|duration| duration.as_millis() as i64)
+            });
+
         info!(
             target: "uploader",
             local_path = %params.local_path.display(),
             remote_uri = %params.remote_uri,
             file_size = params.file_size,
+            local_mtime,
             "Starting upload"
         );
 
-        // Try to resume existing session or create new one
-        let mut session = match self.get_or_create_session(&params).await? {
-            Some(session) => {
+        // Resume a matching session when possible; otherwise recreate it.
+        let mut session = match self.get_or_create_session(&params, local_mtime).await? {
+            Some(mut session) => {
+                session.task_id = params.task_id.clone();
+                let uploaded = session.total_uploaded();
                 info!(
                     target: "uploader",
                     session_id = %session.session_id(),
-                    "Found existing upload session, removing it"
+                    uploaded_bytes = uploaded,
+                    file_size = params.file_size,
+                    "Resuming existing upload session"
                 );
-                if let Err(e) = self.delete_remote_session(&session).await {
-                    warn!(
-                        target: "uploader",
-                        session_id = %session.session_id(),
-                        error = %e,
-                        "Failed to delete remote upload session, will continue with new session"
-                    );
-                }
-                self.cleanup_session(&session).await?;
-                self.create_session(&params).await?
+                session
             }
             None => {
                 debug!(
                     target: "uploader",
-                    "No existing session found, creating new one"
+                    "No compatible existing session, creating new one"
                 );
-                self.create_session(&params).await?
+                self.create_session(&params, local_mtime).await?
             }
         };
 
         // Create chunk uploader based on policy type
         let chunk_uploader = self.create_chunk_uploader(&session)?;
 
-        // Upload all chunks
+        // Persist per-chunk progress so an abort or crash can resume this session.
+        let progress_inventory = self.inventory.clone();
+        let progress_session_id = session.id.clone();
+        let progress_sink: crate::uploader::chunk::ChunkProgressSink =
+            Arc::new(move |chunks, updated_at| {
+                if let Err(err) = progress_inventory.update_upload_session_progress(
+                    &progress_session_id,
+                    chunks,
+                    updated_at,
+                ) {
+                    warn!(
+                        target: "uploader",
+                        session_id = %progress_session_id,
+                        error = %err,
+                        "Failed to persist upload chunk progress"
+                    );
+                }
+            });
+
+        // Upload pending chunks
         let progress = Arc::new(progress);
         let result = chunk_uploader
             .upload_all(
@@ -174,6 +199,7 @@ impl Uploader {
                 &mut session,
                 progress,
                 &self.cancel_token,
+                Some(progress_sink),
             )
             .await;
 
@@ -181,7 +207,7 @@ impl Uploader {
             Ok(()) => {
                 // Complete the upload
                 self.complete_upload(&session).await?;
-                // Clean up session from database
+                // Clean up session from database only after completion succeeds.
                 self.cleanup_session(&session).await?;
                 info!(
                     target: "uploader",
@@ -195,18 +221,19 @@ impl Uploader {
                     target: "uploader",
                     local_path = %params.local_path.display(),
                     error = %e,
-                    "Upload failed"
+                    "Upload failed; keeping remote session for resume"
                 );
-                if let Err(e) = self.delete_remote_session(&session).await {
+                // Keep the remote session and durable chunk progress. The next
+                // retry validates file mtime/size/precondition before resuming;
+                // expired or mismatched sessions are recreated automatically.
+                if let Err(err) = self.inventory.update_upload_session(&session) {
                     warn!(
                         target: "uploader",
-                        local_path = %params.local_path.display(),
-                        error = %e,
-                        "Failed to delete remote upload session"
+                        session_id = %session.session_id(),
+                        error = %err,
+                        "Failed to persist failed upload session progress"
                     );
                 }
-                // Clean up session from database
-                self.cleanup_session(&session).await?;
                 Err(e.into())
             }
         }
@@ -228,22 +255,43 @@ impl Uploader {
     async fn get_or_create_session(
         &self,
         params: &UploadParams,
-    ) -> UploadResult<Option<UploadSession>> {
+        local_mtime: Option<i64>,
+    ) -> Result<Option<UploadSession>> {
         // Try to load existing session from database
         match self
             .inventory
             .get_upload_session_by_path(&params.local_path.to_string_lossy().to_string())
         {
             Ok(Some(session)) => {
-                // Check if session is still valid
-                if session.is_expired() {
+                if !session.can_resume(
+                    &params.remote_uri,
+                    params.file_size,
+                    local_mtime,
+                    &params.previous_version,
+                ) {
                     info!(
                         target: "uploader",
                         task_id = %params.task_id,
-                        "Existing session expired, will create new one"
+                        session_id = %session.session_id(),
+                        expired = session.is_expired(),
+                        "Existing upload session is stale or mismatched; starting a new session"
                     );
-                    // Delete expired session
-                    let _ = self.inventory.delete_upload_session(&session.id);
+                    if let Err(err) = self.delete_remote_session(&session).await {
+                        warn!(
+                            target: "uploader",
+                            session_id = %session.session_id(),
+                            error = %err,
+                            "Failed to delete stale remote upload session"
+                        );
+                    }
+                    if let Err(err) = self.cleanup_session(&session).await {
+                        warn!(
+                            target: "uploader",
+                            session_id = %session.session_id(),
+                            error = %err,
+                            "Failed to remove stale local upload session"
+                        );
+                    }
                     Ok(None)
                 } else {
                     Ok(Some(session))
@@ -263,7 +311,11 @@ impl Uploader {
     }
 
     /// Create a new upload session via Cloudreve API
-    async fn create_session(&self, params: &UploadParams) -> Result<UploadSession> {
+    async fn create_session(
+        &self,
+        params: &UploadParams,
+        local_mtime: Option<i64>,
+    ) -> Result<UploadSession> {
         use cloudreve_api::models::explorer::UploadSessionRequest;
 
         let request = UploadSessionRequest {
@@ -309,7 +361,8 @@ impl Uploader {
             params.remote_uri.clone(),
             params.file_size,
             credential,
-        );
+        )
+        .with_resume_metadata(local_mtime, params.previous_version.clone());
 
         // Persist session to database
         self.inventory

@@ -9,7 +9,7 @@ use crate::utils::toast::send_conflict_toast;
 use crate::{
     drive::{
         placeholder::CrPlaceholder,
-        sync::{calculate_file_hash, local_snapshot_differs, remote_file_hash_fingerprint},
+        sync::{calculate_file_hash, create_conflict_copy_for_local, local_snapshot_differs, remote_file_hash_fingerprint},
         utils::local_path_to_cr_uri,
     },
     inventory::{ConflictState, FileMetadata, InventoryDb},
@@ -149,9 +149,15 @@ impl<'a> UploadTask<'a> {
             .map(|(meta, info)| local_snapshot_differs(meta, info))
             .unwrap_or(false);
 
+        let override_conflict = self
+            .inventory_meta
+            .as_ref()
+            .is_some_and(|meta| matches!(meta.conflict_state, Some(ConflictState::Override)));
         if self.local_file.as_ref().unwrap().local_file_info.in_sync()
             && !is_directory
             && !snapshot_differs
+            && !self.task.payload.force_override
+            && !override_conflict
         {
             info!(
                 target: "tasks::upload",
@@ -337,6 +343,18 @@ impl<'a> UploadTask<'a> {
                             local_path = %self.task.payload.local_path_display(),
                             error = ?mark_err,
                             "Failed to mark file as conflicted"
+                        );
+                    }
+
+                    if let Some(copy) =
+                        create_conflict_copy_for_local(&self.task.payload.local_path)
+                    {
+                        info!(
+                            target: "tasks::upload",
+                            task_id = %self.task.task_id,
+                            local_path = %self.task.payload.local_path_display(),
+                            conflict_copy = %copy.display(),
+                            "Preserved local version as visible conflict copy"
                         );
                     }
 
@@ -592,7 +610,7 @@ impl<'a> UploadTask<'a> {
         let res = self
             .cr_client
             .create_file(&CreateFileService {
-                uri,
+                uri: uri.clone(),
                 file_type: if local_file.is_directory {
                     "folder".to_string()
                 } else {
@@ -604,6 +622,31 @@ impl<'a> UploadTask<'a> {
             .await;
         match res {
             Ok(folder) => self.file_uploaded(&folder),
+            Err(ApiError::ApiError { code, .. })
+                if local_file.is_directory
+                    && (code == ErrorCode::ObjectExisted as i32
+                        || code == ErrorCode::StaleVersion as i32) =>
+            {
+                // Directory creation and child upload tasks run concurrently;
+                // an already-created folder is success, not a failed upload.
+                info!(
+                    target: "tasks::upload",
+                    task_id = %self.task.task_id,
+                    local_path = %self.task.payload.local_path_display(),
+                    "Remote folder already exists; refreshing metadata"
+                );
+                let info = self
+                    .cr_client
+                    .get_file_info(&cloudreve_api::models::explorer::GetFileInfoService {
+                        uri: Some(uri),
+                        id: None,
+                        extended: None,
+                        folder_summary: None,
+                    })
+                    .await
+                    .context("failed to get existing remote folder info")?;
+                self.file_uploaded(&info)
+            }
             Err(e) => Err(e.into()),
         }
     }

@@ -6,7 +6,7 @@ import { arg, commandPaths, flag, help, numberFlag, parse } from "../../src/prog
 import { displayPath, remote, resolveOperand } from "../../src/paths.js";
 
 it("discovers every command and rejects unknown parser inputs", () => {
-  expect(commandPaths()).toHaveLength(75);
+  expect(commandPaths()).toHaveLength(85);
 
   for (const command of commandPaths()) {
     expect(help(command)).toContain("Usage: cr");
@@ -133,6 +133,14 @@ it("serializes stable envelopes and strips sensitive fields recursively", () => 
 it("maps usage, auth, operation, correlation and unknown errors", () => {
   expect(errorResult(new CliError("usage", "bad")).status).toBe(2);
   expect(errorResult(Object.assign(new Error("expired"), { code: 401 })).status).toBe(4);
+
+  expect(errorResult(Object.assign(new Error("stale"), { code: 40076 })).error.hint).toContain(
+    "re-read",
+  );
+
+  expect(errorResult(Object.assign(new Error("locked"), { code: 40073 })).error.hint).toContain(
+    "locked",
+  );
 
   expect(errorResult(Object.assign(new Error("failed"), { correlationId: "trace" }))).toMatchObject(
     { status: 1, error: { correlationId: "trace" } },

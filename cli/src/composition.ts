@@ -32,6 +32,7 @@ import { Credentials, accountKey } from "./platform/credentials.js";
 import { transport } from "./platform/transport.js";
 import * as bytes from "./platform/files.js";
 import * as localTree from "./platform/local-tree.js";
+import { SyncStore } from "./platform/sync.js";
 import { editText } from "./platform/editor.js";
 import type { Terminal } from "./platform/terminal.js";
 import { CliError } from "./output/errors.js";
@@ -414,6 +415,12 @@ export async function compose(
     credentials,
     bytes,
     localTree,
+    sync: new SyncStore(
+      inv.flags["sync-db"] === undefined ? env.CLOUDREVE_SYNC_DB : String(inv.flags["sync-db"]),
+      inv.flags["sync-drives"] === undefined
+        ? env.CLOUDREVE_SYNC_DRIVES
+        : String(inv.flags["sync-drives"]),
+    ),
     editText,
     runtime: () => ({
       node: process.version,

@@ -15,7 +15,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { PendingConflict } from "./types";
-import { getFileName, getParentFolderName } from "./utils";
+import { formatBytes, getFileName, getParentFolderName } from "./utils";
 import FileIcon from "./FileIcon";
 
 interface ConflictItemProps {
@@ -37,13 +37,20 @@ export default function ConflictItem({
   const [error, setError] = useState<string | null>(null);
   const fileName = getFileName(conflict.local_path);
   const parentFolderName = getParentFolderName(conflict.local_path);
+  const localSummary = conflict.local_exists
+    ? t("popup.conflictLocalSize", "Local {{size}}", {
+        size: formatBytes(conflict.local_size ?? 0),
+      })
+    : t("popup.conflictLocalMissing", "Local file missing");
+  const remoteSummary = t("popup.conflictRemoteSize", "Remote {{size}}", {
+    size: formatBytes(conflict.size),
+  });
+  const remoteUpdated = new Date(conflict.updated_at * 1000).toLocaleString();
 
-  const handleShowInExplorer = (e: React.MouseEvent) => {
+  const handleShowInExplorer = (e: React.MouseEvent, path = conflict.local_path) => {
     e.preventDefault();
     e.stopPropagation();
-    invoke("show_file_in_explorer", { path: conflict.local_path }).catch(
-      console.error,
-    );
+    invoke("show_file_in_explorer", { path }).catch(console.error);
   };
 
   const handleResolve = async (action: ConflictAction) => {
@@ -122,6 +129,49 @@ export default function ConflictItem({
                 "Local file conflicts with the remote version"
               )}
             </Typography>
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              component="span"
+              display="block"
+              sx={{ fontVariantNumeric: "tabular-nums" }}
+            >
+              {localSummary} - {remoteSummary} -{" "}
+              {t("popup.conflictRemoteUpdated", "Remote updated {{time}}", {
+                time: remoteUpdated,
+              })}
+            </Typography>
+            {conflict.conflict_copies.length > 0 && (
+              <Box sx={{ mt: 0.5 }}>
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  component="span"
+                  display="block"
+                >
+                  {t("popup.conflictCopies", "Preserved copies:")}
+                </Typography>
+                {conflict.conflict_copies.map((copyPath) => (
+                  <Link
+                    key={copyPath}
+                    component="button"
+                    variant="caption"
+                    color="warning.main"
+                    onClick={(event) => handleShowInExplorer(event, copyPath)}
+                    underline="hover"
+                    sx={{
+                      display: "block",
+                      maxWidth: "100%",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {getFileName(copyPath)}
+                  </Link>
+                ))}
+              </Box>
+            )}
             <Stack
               direction="row"
               spacing={1}
@@ -133,7 +183,7 @@ export default function ConflictItem({
                 component="button"
                 variant="caption"
                 color="text.secondary"
-                onClick={handleShowInExplorer}
+                onClick={(event) => handleShowInExplorer(event)}
                 underline="always"
                 sx={{
                   minWidth: 0,

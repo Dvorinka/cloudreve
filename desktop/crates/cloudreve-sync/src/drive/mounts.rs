@@ -12,7 +12,7 @@ use crate::drive::ignore::{self, IgnoreMatcher};
 use crate::drive::sync::{SyncMode, group_fs_events};
 #[cfg(windows)]
 use crate::drive::utils::recycle_bin_url;
-use crate::inventory::{DrivePropsUpdate, InventoryDb, TaskRecord};
+use crate::inventory::{ConflictState, DrivePropsUpdate, InventoryDb, TaskRecord};
 use crate::tasks::{TaskProgress, TaskQueue, TaskQueueConfig};
 use crate::utils::toast;
 use ::serde::{Deserialize, Serialize};
@@ -236,6 +236,7 @@ pub struct Mount {
     command_rx: Arc<Mutex<Option<mpsc::UnboundedReceiver<MountCommand>>>>,
     processor_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
     props_refresh_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
+    conflict_monitor_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
     remote_event_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
     initial_sync_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
     manager_command_tx: mpsc::UnboundedSender<ManagerCommand>,
@@ -355,6 +356,7 @@ impl Mount {
             command_rx: Arc::new(tokio::sync::Mutex::new(Some(command_rx))),
             processor_handle: Arc::new(tokio::sync::Mutex::new(None)),
             props_refresh_handle: Arc::new(tokio::sync::Mutex::new(None)),
+            conflict_monitor_handle: Arc::new(tokio::sync::Mutex::new(None)),
             remote_event_handle: Arc::new(tokio::sync::Mutex::new(None)),
             initial_sync_handle: Arc::new(tokio::sync::Mutex::new(None)),
             cr_client: cr_client_arc,
@@ -1047,6 +1049,12 @@ impl Mount {
             let _ = handle.await;
         }
 
+        if let Some(handle) = self.conflict_monitor_handle.lock().await.take() {
+            tracing::debug!(target: "drive::mounts", id=%self.id, "Stopping conflict monitor task");
+            handle.abort();
+            let _ = handle.await;
+        }
+
         // Stop any in-progress initial sync so we don't leave partial file
         // writes or dangling API sessions when the app quits.
         if let Some(handle) = self.initial_sync_handle.lock().await.take() {
@@ -1064,7 +1072,59 @@ impl Mount {
                 }
             }
         }
-        // self.queue.shutdown().await;
+        self.task_queue.shutdown().await;
+    }
+
+    /// Poll the inventory for conflict resolution requests written by external
+    /// callers (for example `cr conflict keep-remote` or `keep-local`). The
+    /// mount reconciles them through the normal sync planner so deletion goes
+    /// through the watcher event blocker and uploads use the normal queue.
+    pub async fn spawn_conflict_monitor_task(self: &Arc<Self>) {
+        let mount = self.clone();
+        let mount_id = self.id.clone();
+        let handle = spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(5));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                let requests = match mount.inventory.query_conflict_requests(Some(&mount_id)) {
+                    Ok(requests) => requests,
+                    Err(err) => {
+                        tracing::warn!(
+                            target: "drive::mounts",
+                            id = %mount_id,
+                            error = %err,
+                            "Failed to query conflict resolution requests"
+                        );
+                        continue;
+                    }
+                };
+                for request in requests {
+                    if !matches!(
+                        request.conflict_state,
+                        Some(ConflictState::KeepRemote) | Some(ConflictState::SaveAsNew)
+                    ) {
+                        // Override resolves via the upload task queued by the
+                        // CLI or UI; planning it again on a timer would retry
+                        // failed uploads in a tight loop.
+                        continue;
+                    }
+                    tracing::info!(
+                        target: "drive::mounts",
+                        id = %mount_id,
+                        path = %request.local_path,
+                        state = ?request.conflict_state,
+                        "Reconciling externally requested conflict resolution"
+                    );
+                    let _ = mount.command_tx.send(MountCommand::Sync {
+                        local_paths: vec![PathBuf::from(&request.local_path)],
+                        mode: SyncMode::PathOnly,
+                        user_initiated: false,
+                    });
+                }
+            }
+        });
+        *self.conflict_monitor_handle.lock().await = Some(handle);
     }
 
     /// Spawn the periodic props refresh task

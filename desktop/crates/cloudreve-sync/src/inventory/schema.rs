@@ -53,6 +53,8 @@ diesel::table! {
         expires_at -> BigInt,
         created_at -> BigInt,
         updated_at -> BigInt,
+        local_mtime -> Nullable<BigInt>,
+        previous_version -> Text,
     }
 }
 

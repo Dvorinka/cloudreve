@@ -11,6 +11,7 @@ import (
 	"github.com/cloudreve/Cloudreve/v4/ent"
 	"github.com/cloudreve/Cloudreve/v4/inventory/types"
 	"github.com/cloudreve/Cloudreve/v4/pkg/filemanager/fs"
+	"github.com/cloudreve/Cloudreve/v4/pkg/serializer"
 	"github.com/stretchr/testify/require"
 )
 
@@ -191,11 +192,26 @@ func (stubStore) SearchFullText(context.Context, Principal, fullTextInput) (full
 func (stubStore) Create(context.Context, Principal, string, bool) (fileInfo, error) {
 	return fileInfo{}, errUnauthorized
 }
-func (stubStore) WriteText(context.Context, Principal, string, string) (fileInfo, error) {
+func (stubStore) WriteText(context.Context, Principal, string, string, string) (fileInfo, error) {
+	return fileInfo{}, errUnauthorized
+}
+func (stubStore) UploadFile(context.Context, Principal, uploadInput) (fileInfo, error) {
 	return fileInfo{}, errUnauthorized
 }
 func (stubStore) ReadText(context.Context, Principal, string) (textOutput, error) {
 	return textOutput{}, errUnauthorized
+}
+func (stubStore) DownloadFile(context.Context, Principal, string) (binaryOutput, error) {
+	return binaryOutput{}, errUnauthorized
+}
+func (stubStore) ListVersions(context.Context, Principal, string) (versionList, error) {
+	return versionList{}, errUnauthorized
+}
+func (stubStore) PromoteVersion(context.Context, Principal, string, string) error {
+	return errUnauthorized
+}
+func (stubStore) DeleteVersion(context.Context, Principal, string, string) error {
+	return errUnauthorized
 }
 func (stubStore) Rename(context.Context, Principal, string, string) (fileInfo, error) {
 	return fileInfo{}, errUnauthorized
@@ -243,4 +259,171 @@ type recordingStore struct {
 func (s *recordingStore) Delete(context.Context, Principal, []string, bool) error {
 	s.deleted = true
 	return nil
+}
+
+type preconditionStore struct {
+	stubStore
+	expected string
+	uri      string
+	content  string
+	err      error
+}
+
+func (s *preconditionStore) WriteText(_ context.Context, _ Principal, uri, content, expected string) (fileInfo, error) {
+	s.uri = uri
+	s.content = content
+	s.expected = expected
+	if s.err != nil {
+		return fileInfo{}, s.err
+	}
+	return fileInfo{URI: uri, Name: "notes.txt", Type: "file", Entity: "entity-2"}, nil
+}
+
+func (s *preconditionStore) ListVersions(context.Context, Principal, string) (versionList, error) {
+	return versionList{
+		File: fileInfo{URI: "cloudreve://my/notes.txt", Name: "notes.txt", Type: "file", Entity: "v2"},
+		Versions: []versionInfo{
+			{ID: "v2", Type: "version", Size: 12, Current: true},
+			{ID: "v1", Type: "version", Size: 8},
+		},
+	}, nil
+}
+
+func (s *preconditionStore) DownloadFile(context.Context, Principal, string) (binaryOutput, error) {
+	return binaryOutput{
+		File:          fileInfo{URI: "cloudreve://my/notes.txt", Entity: "v1"},
+		ContentBase64: "aGVsbG8=",
+		Encoding:      "base64",
+	}, nil
+}
+
+func (s *preconditionStore) DeleteVersion(_ context.Context, _ Principal, uri, version string) error {
+	s.uri = uri
+	s.expected = version
+	return nil
+}
+
+func (s *preconditionStore) UploadFile(_ context.Context, _ Principal, in uploadInput) (fileInfo, error) {
+	s.uri = in.URI
+	s.expected = in.ExpectedEntity
+	s.content = in.ContentBase64
+	return fileInfo{URI: in.URI, Name: "logo.png", Type: "file", Entity: "entity-3"}, nil
+}
+
+func callTool(t *testing.T, srvURL, name, arguments string) (int, string) {
+	t.Helper()
+	body := `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"` + name + `","arguments":` + arguments + `}}`
+	req, err := http.NewRequest(http.MethodPost, srvURL, strings.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer test")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+
+	res, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer res.Body.Close()
+	payload, err := io.ReadAll(res.Body)
+	require.NoError(t, err)
+	return res.StatusCode, string(payload)
+}
+
+func TestWriteTextPassesExpectedEntity(t *testing.T) {
+	t.Parallel()
+
+	store := &preconditionStore{}
+	srv := httptest.NewServer(NewHandler(staticAuth{}, store))
+	t.Cleanup(srv.Close)
+
+	status, payload := callTool(t, srv.URL, "write_text", `{"uri":"cloudreve://my/notes.txt","content":"updated","expected_entity":"entity-1"}`)
+	require.Equal(t, http.StatusOK, status, payload)
+	require.Equal(t, "cloudreve://my/notes.txt", store.uri)
+	require.Equal(t, "updated", store.content)
+	require.Equal(t, "entity-1", store.expected)
+	require.Contains(t, payload, "entity-2")
+}
+
+func TestUploadFilePassesBytesAndPrecondition(t *testing.T) {
+	t.Parallel()
+
+	store := &preconditionStore{}
+	srv := httptest.NewServer(NewHandler(staticAuth{}, store))
+	t.Cleanup(srv.Close)
+
+	status, payload := callTool(
+		t,
+		srv.URL,
+		"upload_file",
+		`{"uri":"cloudreve://my/logo.png","content_base64":"aGVsbG8=","mime_type":"image/png","expected_entity":"entity-1"}`,
+	)
+	require.Equal(t, http.StatusOK, status, payload)
+	require.Equal(t, "cloudreve://my/logo.png", store.uri)
+	require.Equal(t, "aGVsbG8=", store.content)
+	require.Equal(t, "entity-1", store.expected)
+	require.Contains(t, payload, "entity-3")
+}
+
+func TestWriteTextVersionConflictIsActionable(t *testing.T) {
+	t.Parallel()
+
+	store := &preconditionStore{err: serializer.NewError(serializer.CodeStaleVersion, "File is updated during your edit", nil)}
+	srv := httptest.NewServer(NewHandler(staticAuth{}, store))
+	t.Cleanup(srv.Close)
+
+	status, payload := callTool(t, srv.URL, "write_text", `{"uri":"cloudreve://my/notes.txt","content":"updated","expected_entity":"stale"}`)
+	require.Equal(t, http.StatusOK, status, payload)
+	require.Contains(t, payload, "version conflict")
+	require.Contains(t, payload, "get_file")
+	require.Contains(t, payload, "expected_entity")
+}
+
+func TestExplainErrorMapsLockConflict(t *testing.T) {
+	t.Parallel()
+
+	err := explainError(serializer.NewError(serializer.CodeLockConflict, "Lock conflict", nil))
+	require.ErrorContains(t, err, "locked by another editor")
+	require.Nil(t, explainError(nil))
+}
+
+func TestVersionHistoryAndDownloadTools(t *testing.T) {
+	t.Parallel()
+
+	store := &preconditionStore{}
+	srv := httptest.NewServer(NewHandler(staticAuth{}, store))
+	t.Cleanup(srv.Close)
+
+	status, payload := callTool(t, srv.URL, "list_versions", `{"uri":"cloudreve://my/notes.txt"}`)
+	require.Equal(t, http.StatusOK, status, payload)
+	require.Contains(t, payload, `"current":true`)
+	require.Contains(t, payload, `"id":"v1"`)
+
+	status, payload = callTool(t, srv.URL, "download_file", `{"uri":"cloudreve://my/notes.txt"}`)
+	require.Equal(t, http.StatusOK, status, payload)
+	require.Contains(t, payload, "aGVsbG8=")
+	require.Contains(t, payload, `"encoding":"base64"`)
+
+	status, payload = callTool(t, srv.URL, "delete_version", `{"uri":"cloudreve://my/notes.txt","version":"v0-old"}`)
+	require.Equal(t, http.StatusOK, status, payload)
+	require.Contains(t, payload, `"ok":true`)
+	require.Equal(t, "v0-old", store.expected)
+}
+
+func TestReadScopedTokenRejectsWriteTools(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(NewHandler(scopedAuth{}, &recordingStore{}))
+	t.Cleanup(srv.Close)
+
+	for _, tc := range []struct {
+		name string
+		args string
+	}{
+		{"upload_file", `{"uri":"cloudreve://my/notes.txt","content_base64":"aGk="}`},
+		{"promote_version", `{"uri":"cloudreve://my/notes.txt","version":"v1"}`},
+		{"delete_version", `{"uri":"cloudreve://my/notes.txt","version":"v1"}`},
+		{"write_text", `{"uri":"cloudreve://my/notes.txt","content":"x","expected_entity":"e"}`},
+	} {
+		status, payload := callTool(t, srv.URL, tc.name, tc.args)
+		require.Equal(t, http.StatusOK, status, payload)
+		require.Contains(t, payload, "insufficient scope", tc.name)
+	}
 }

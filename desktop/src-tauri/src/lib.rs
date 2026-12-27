@@ -700,6 +700,8 @@ pub fn run() {
             commands::get_status_summary,
             commands::resolve_conflict,
             commands::resolve_all_conflicts,
+            commands::retry_task,
+            commands::retry_failed_tasks,
             commands::get_drives_info,
             commands::get_platform_integration_status,
             commands::get_file_icon,

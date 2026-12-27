@@ -224,6 +224,34 @@ impl InventoryDb {
             .collect()
     }
 
+    /// Query files whose conflict_state carries an explicit resolution command
+    /// (`keep_remote` from the CLI, or `override` left by an external caller).
+    /// Used by the mount's reconciliation loop so state written directly to
+    /// the inventory is acted on without waiting for a filesystem event.
+    pub fn query_conflict_requests(&self, drive_id: Option<&str>) -> Result<Vec<FileMetadata>> {
+        let mut conn = self.connection()?;
+        let states = vec![
+            ConflictState::KeepRemote.as_str().to_string(),
+            ConflictState::SaveAsNew.as_str().to_string(),
+            ConflictState::Override.as_str().to_string(),
+        ];
+        let mut query = file_metadata_dsl::file_metadata
+            .filter(file_metadata_dsl::conflict_state.eq_any(states))
+            .into_boxed();
+
+        if let Some(drive_id) = drive_id {
+            query = query.filter(file_metadata_dsl::drive_id.eq(drive_id));
+        }
+
+        query
+            .order(file_metadata_dsl::updated_at.desc())
+            .load::<FileMetadataRow>(&mut conn)
+            .context("Failed to query conflict resolution requests")?
+            .into_iter()
+            .map(FileMetadata::try_from)
+            .collect()
+    }
+
     /// Batch delete file metadata by local path
     pub fn batch_delete_by_path(&self, paths: Vec<&str>) -> Result<bool> {
         if paths.is_empty() {
@@ -636,6 +664,79 @@ mod tests {
             .with_size(size)
             .with_created_at(1_700_000_000)
             .with_updated_at(1_700_000_000)
+    }
+
+    #[test]
+    fn query_conflict_requests_only_returns_external_resolution_states() {
+        let (_dir, db) = test_db();
+        let drive = Uuid::new_v4().to_string();
+        let pending = "/store/pending.txt";
+        let override_path = "/store/override.txt";
+        let keep_remote = "/store/keep-remote.txt";
+        let save_as_new = "/store/save-as-new.txt";
+        for path in [pending, override_path, keep_remote, save_as_new] {
+            db.insert(&MetadataEntry::new(
+                Uuid::parse_str(&drive).unwrap(),
+                path.to_string(),
+                false,
+            ))
+            .unwrap();
+        }
+        db.mark_as_conflicted(pending, Some(ConflictState::Pending))
+            .unwrap();
+        db.mark_as_conflicted(override_path, Some(ConflictState::Override))
+            .unwrap();
+        db.mark_as_conflicted(keep_remote, Some(ConflictState::KeepRemote))
+            .unwrap();
+        db.mark_as_conflicted(save_as_new, Some(ConflictState::SaveAsNew))
+            .unwrap();
+
+        let requests = db.query_conflict_requests(Some(&drive)).unwrap();
+        let mut paths: Vec<String> = requests.into_iter().map(|m| m.local_path).collect();
+        paths.sort();
+        let mut expected = vec![
+            keep_remote.to_string(),
+            override_path.to_string(),
+            save_as_new.to_string(),
+        ];
+        expected.sort();
+        assert_eq!(paths, expected);
+    }
+
+    #[test]
+    fn requeue_task_resets_failed_and_cancelled_tasks_to_pending() {
+        let (_dir, db) = test_db();
+        let drive = Uuid::new_v4().to_string();
+        db.insert_task_if_not_exist(&NewTaskRecord::new(
+            "task-failed",
+            drive.clone(),
+            "upload",
+            "/store/a.bin",
+        ))
+        .unwrap();
+        db.update_task(
+            "task-failed",
+            crate::inventory::TaskUpdate {
+                status: Some(crate::inventory::TaskStatus::Failed),
+                progress: Some(0.5),
+                processed_bytes: Some(10),
+                error: Some(Some("boom".to_string())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert!(db.requeue_task("task-failed").unwrap());
+        let task = db
+            .list_tasks_by_ids(&["task-failed".to_string()])
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(task.status, crate::inventory::TaskStatus::Pending);
+        assert_eq!(task.progress, 0.0);
+        assert_eq!(task.processed_bytes, 0);
+        assert_eq!(task.error, None);
+        assert!(!db.requeue_task("task-failed").unwrap());
     }
 
     #[test]

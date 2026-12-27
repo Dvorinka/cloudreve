@@ -258,6 +258,10 @@ where
     }
 }
 
+/// Callback invoked after each chunk completes with the current chunk table
+/// and update timestamp so the upload session can be persisted durably.
+pub type ChunkProgressSink = Arc<dyn Fn(&[ChunkProgress], i64) + Send + Sync>;
+
 /// Chunk uploader that handles uploading chunks to different providers
 pub struct ChunkUploader {
     http_client: HttpClient,
@@ -292,6 +296,7 @@ impl ChunkUploader {
         session: &mut UploadSession,
         progress_callback: Arc<P>,
         cancel_token: &CancellationToken,
+        progress_sink: Option<ChunkProgressSink>,
     ) -> Result<()> {
         let concurrency = session.chunk_concurrency();
 
@@ -367,6 +372,7 @@ impl ChunkUploader {
                 &tracker,
                 cancel_token,
                 concurrency,
+                progress_sink,
             )
             .await;
 
@@ -395,6 +401,7 @@ impl ChunkUploader {
         tracker: &Arc<ProgressTracker>,
         cancel_token: &CancellationToken,
         concurrency: usize,
+        progress_sink: Option<ChunkProgressSink>,
     ) -> Result<()> {
         // Prepare chunk infos for pending chunks
         let chunk_infos: Vec<ChunkInfo> = pending_chunks
@@ -436,6 +443,7 @@ impl ChunkUploader {
                     Arc::clone(&pool_state),
                     Arc::clone(&progress_state),
                     Arc::clone(&shared_session),
+                    progress_sink.clone(),
                 );
                 handles.push(handle);
             }
@@ -485,6 +493,7 @@ impl ChunkUploader {
         pool_state: Arc<UploadPoolState>,
         progress_state: Arc<Mutex<ChunkProgressState>>,
         session: Arc<UploadSession>,
+        progress_sink: Option<ChunkProgressSink>,
     ) -> tokio::task::JoinHandle<()> {
         let http_client = self.http_client.clone();
         let cr_client = Arc::clone(&self.cr_client);
@@ -532,7 +541,7 @@ impl ChunkUploader {
                         tracker.complete_chunk();
 
                         // Update progress state
-                        {
+                        let snapshot = {
                             let mut state = progress_state.lock().await;
                             let chunk_size = chunk.size;
                             if chunk_index < state.chunk_progress.len() {
@@ -540,6 +549,10 @@ impl ChunkUploader {
                                 state.chunk_progress[chunk_index].etag = etag;
                                 state.updated_at = chrono::Utc::now().timestamp();
                             }
+                            (state.chunk_progress.clone(), state.updated_at)
+                        };
+                        if let Some(sink) = &progress_sink {
+                            sink(&snapshot.0, snapshot.1);
                         }
 
                         debug!(

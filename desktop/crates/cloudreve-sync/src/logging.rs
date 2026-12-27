@@ -1,14 +1,39 @@
 use anyhow::{Context, Result};
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 use tracing_subscriber::{
     EnvFilter,
     fmt::{self, format::FmtSpan},
     layer::SubscriberExt,
+    reload,
     util::SubscriberInitExt,
 };
 
 use crate::config::{ConfigManager, LogLevel};
+
+type ReloadFn = Box<dyn Fn(&str) -> Result<()> + Send + Sync>;
+
+/// Live filter reload hook. Config changes apply without restarting the app.
+static LOG_FILTER_RELOAD: OnceLock<RwLock<Option<ReloadFn>>> = OnceLock::new();
+
+fn store_reload_handle<S>(handle: reload::Handle<EnvFilter, S>)
+where
+    S: tracing::Subscriber + Send + Sync + 'static,
+    S: 'static,
+{
+    let reload: ReloadFn = Box::new(move |level: &str| {
+        handle
+            .reload(EnvFilter::new(level.to_string()))
+            .map_err(|err| anyhow::anyhow!("Failed to reload log filter: {err}"))
+    });
+    if let Some(slot) = LOG_FILTER_RELOAD.get() {
+        if let Ok(mut guard) = slot.write() {
+            *guard = Some(reload);
+        }
+    } else {
+        let _ = LOG_FILTER_RELOAD.set(RwLock::new(Some(reload)));
+    }
+}
 
 /// Configuration for the logging system
 pub struct LogConfig {
@@ -99,9 +124,10 @@ pub fn init_logging(config: LogConfig) -> Result<LogGuard> {
     // Store file logging state
     FILE_LOGGING_ENABLED.get_or_init(|| std::sync::RwLock::new(config.log_to_file));
 
-    // Configure environment filter with defaults
-    let env_filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(&config.log_level));
+    let filter_setting = std::env::var("RUST_LOG").unwrap_or_else(|_| config.log_level.clone());
+    let env_filter = EnvFilter::new(filter_setting);
+    // A reloadable filter layer lets Settings -> Log level apply live.
+    let (filter_layer, reload_handle) = reload::Layer::new(env_filter);
 
     // Initialize the subscriber based on whether file logging is enabled
     // We need separate branches due to tracing-subscriber's type system
@@ -136,10 +162,11 @@ pub fn init_logging(config: LogConfig) -> Result<LogGuard> {
             .with_ansi(true);
 
         tracing_subscriber::registry()
-            .with(env_filter)
+            .with(filter_layer)
             .with(file_layer)
             .with(stdout_layer)
             .init();
+        store_reload_handle(reload_handle);
 
         worker_guard
     } else {
@@ -156,9 +183,10 @@ pub fn init_logging(config: LogConfig) -> Result<LogGuard> {
             .with_ansi(true);
 
         tracing_subscriber::registry()
-            .with(env_filter)
+            .with(filter_layer)
             .with(stdout_layer)
             .init();
+        store_reload_handle(reload_handle);
 
         worker_guard
     };
@@ -177,12 +205,18 @@ pub fn init_logging(config: LogConfig) -> Result<LogGuard> {
     })
 }
 
-/// Update the log level setting (note: requires restart to take effect)
+/// Apply the log level setting immediately to the active subscriber.
 pub fn set_log_level(level: LogLevel) -> Result<()> {
-    // The log level change is persisted to config but requires restart
-    // because tracing-subscriber doesn't support runtime filter changes easily
-    // when combined with multiple layers
-    tracing::info!(target: "config", level = level.as_str(), "Log level setting updated (restart required)");
+    let applied = LOG_FILTER_RELOAD
+        .get()
+        .and_then(|slot| slot.read().ok())
+        .and_then(|guard| guard.as_ref().map(|reload| reload(level.as_str())))
+        .transpose()?;
+    if applied.is_some() {
+        tracing::info!(target: "config", level = level.as_str(), "Log level updated");
+    } else {
+        tracing::info!(target: "config", level = level.as_str(), "Log level setting updated (restart required)");
+    }
     Ok(())
 }
 

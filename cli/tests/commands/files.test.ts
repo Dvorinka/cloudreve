@@ -192,6 +192,39 @@ it("keeps stdout nonrewindable and explicitly delegates stdin content", async ()
 
   await files(y.c);
   expect(y.raw.io.input).toHaveBeenCalled();
+
+  const missing = context(["write", "/my/new.txt", "--input", "-"]);
+
+  missing.b.files.infoIfExists.mockResolvedValue(undefined as never);
+  await expect(files(missing.c)).rejects.toThrow("--create");
+
+  const created = context(["write", "/my/new.txt", "--input", "-", "--create"]);
+
+  created.b.files.infoIfExists.mockResolvedValue(undefined as never);
+
+  created.b.files.create.mockResolvedValue({
+    ...created.file,
+    name: "new.txt",
+    path: "cloudreve://my/new.txt",
+    primary_entity: "created-entity",
+  } as never);
+
+  await files(created.c);
+  expect(created.b.files.create).toHaveBeenCalledWith("cloudreve://my/", "new.txt", "file");
+
+  expect(created.b.files.saveText).toHaveBeenCalledWith(
+    expect.objectContaining({
+      uri: "cloudreve://my/new.txt",
+      entity: "created-entity",
+      text: "",
+    }),
+    "text",
+  );
+
+  const directory = context(["write", "/my/dir", "--input", "-"]);
+
+  directory.b.files.infoIfExists.mockResolvedValue({ ...directory.file, type: 1 } as never);
+  await expect(files(directory.c)).rejects.toThrow("not a directory");
 });
 
 it("routes local upload and download through the selected SDK transfer services", async () => {
@@ -474,8 +507,59 @@ it("uploads an explicitly recursive local tree in parent-first order and stops o
 
   const y = context(["cp", "local:/tree", "/my/target", "--recursive", "--overwrite"]);
 
-  await expect(files(y.c)).rejects.toThrow("absent destination");
-  expect(y.raw.localTree.scanLocalTree).not.toHaveBeenCalled();
+  y.raw.localTree.scanLocalTree.mockResolvedValue({ root: "/tree", entries });
+
+  y.b.files.infoIfExists.mockImplementation((async (...args: unknown[]) => {
+    const uri = String(args[0]);
+
+    if (uri === "cloudreve://my/target") {
+      return undefined;
+    }
+
+    if (uri === "cloudreve://my/target/nested") {
+      return { ...y.file, type: 1, path: uri };
+    }
+
+    if (uri === "cloudreve://my/target/nested/one.txt") {
+      return { ...y.file, path: uri, primary_entity: "v" };
+    }
+
+    return undefined;
+  }) as never);
+
+  await files(y.c);
+
+  expect(y.raw.localTree.scanLocalTree).toHaveBeenCalled();
+
+  expect((y.b.files.create.mock.calls as unknown[][]).map((call) => call[1])).toEqual([
+    "target",
+    "empty",
+  ]);
+
+  expect(y.b.uploads.create).toHaveBeenCalledWith(
+    expect.objectContaining({
+      uri: "cloudreve://my/target/nested/one.txt",
+      previous: "v",
+    }),
+    "local",
+    y.c.signal,
+  );
+
+  const collision = context(["cp", "local:/tree", "/my/target", "--recursive", "--overwrite"]);
+
+  collision.raw.localTree.scanLocalTree.mockResolvedValue({ root: "/tree", entries });
+
+  collision.b.files.infoIfExists.mockImplementation((async (...args: unknown[]) => {
+    const uri = String(args[0]);
+
+    if (uri === "cloudreve://my/target") {
+      return { ...collision.file, type: 0, path: uri };
+    }
+
+    return undefined;
+  }) as never);
+
+  await expect(files(collision.c)).rejects.toThrow("not a directory");
 
   const padded = context(["cp", "local:/tree", "/my/target", "--recursive"]);
 

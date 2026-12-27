@@ -514,6 +514,38 @@ export async function write(c: Context) {
     c.io.input(MAX_TEXT_BYTES),
   );
 
+  const existing = await infoOrMissing(c, uri.toString());
+
+  if (!existing) {
+    if (!inv.flags.create) {
+      throw new CliError("path", "Remote file does not exist; use --create or touch first", 1);
+    }
+
+    const created = await b.files.create(uri.parent().toString(), uri.elements().at(-1)!, "file");
+
+    if (!created.primary_entity) {
+      throw new CliError("operation", "Server did not return a version for the created file", 1);
+    }
+
+    return view(
+      await b.files.saveText(
+        {
+          uri: created.path,
+          name: created.name,
+          entity: created.primary_entity,
+          text: "",
+          bom: false,
+          lineEnding: "\n",
+        },
+        text,
+      ),
+    );
+  }
+
+  if (existing.type !== 0) {
+    throw new CliError("path", "write requires a file path, not a directory");
+  }
+
   const doc = await b.files.readText(uri.toString(), c.transport, undefined, c.signal);
 
   return view(await b.files.saveText(doc, text));
@@ -593,14 +625,36 @@ export async function tag(c: Context, remove = false) {
   );
 }
 
-async function uploadTree(c: Context, path: string, operand: string) {
-  if (c.inv.flags.overwrite) {
-    throw new CliError(
-      "usage",
-      "Recursive upload requires an absent destination; overwrite is not supported",
-    );
+async function treeTarget(c: Context, operand: string, name: string): Promise<CrUri> {
+  const o = resolveOperand(operand, String(c.inv.flags.cwd ?? "/my/"));
+
+  if (o.kind !== "remote") {
+    throw new CliError("path", "Destination requires a remote path");
   }
 
+  if (o.uri.fs() !== "my" || o.uri.id() || o.uri.isSearch() || o.uri.isRoot()) {
+    throw new CliError("path", "Recursive upload requires a personal directory path");
+  }
+
+  const existing = await infoOrMissing(c, o.uri.toString());
+
+  if (o.trailingSlash && existing?.type !== 1) {
+    throw new CliError("path", "Trailing slash requires an existing remote directory");
+  }
+
+  if (existing?.type === 1) {
+    return new CrUri(childUri(o.uri.toString(), name));
+  }
+
+  if (existing) {
+    throw new CliError("collision", "Destination exists and is not a directory");
+  }
+
+  return o.uri;
+}
+
+async function uploadTree(c: Context, path: string, operand: string) {
+  const overwrite = !!c.inv.flags.overwrite;
   const tree = await c.localTree.scanLocalTree(path, { signal: c.signal });
   const name = c.bytes.localBasename(tree.root);
 
@@ -608,10 +662,21 @@ async function uploadTree(c: Context, path: string, operand: string) {
     throw new CliError("input", "Local directory name would change remotely");
   }
 
-  const target = await destination(c, operand, name);
+  const target = overwrite
+    ? await treeTarget(c, operand, name)
+    : await destination(c, operand, name);
+
   const files = (await c.backend()).files;
 
-  await files.create(target.parent().toString(), target.elements().at(-1)!, "folder");
+  const existingTarget = overwrite ? await infoOrMissing(c, target.toString()) : undefined;
+
+  if (existingTarget && existingTarget.type !== 1) {
+    throw new CliError("collision", "Recursive upload target exists and is not a directory");
+  }
+
+  if (!existingTarget) {
+    await files.create(target.parent().toString(), target.elements().at(-1)!, "folder");
+  }
 
   let uploaded = 0;
   let directories = 1;
@@ -626,8 +691,41 @@ async function uploadTree(c: Context, path: string, operand: string) {
     const parsed = new CrUri(uri);
 
     if (entry.kind === "directory") {
+      if (overwrite) {
+        const existing = await infoOrMissing(c, parsed.toString());
+
+        if (existing) {
+          if (existing.type !== 1) {
+            throw new CliError(
+              "collision",
+              `Cannot overwrite existing file with directory: ${parsed.toString()}`,
+            );
+          }
+
+          directories++;
+          continue;
+        }
+      }
+
       await files.create(parsed.parent().toString(), parsed.elements().at(-1)!, "folder");
       directories++;
+    } else if (overwrite) {
+      const existing = await infoOrMissing(c, parsed.toString());
+
+      if (existing) {
+        if (existing.type !== 0 || !existing.primary_entity) {
+          throw new CliError(
+            "collision",
+            `Target is a directory or has no confirmed current entity: ${parsed.toString()}`,
+          );
+        }
+
+        await upload(c, entry.path, parsed, existing.primary_entity);
+      } else {
+        await upload(c, entry.path, parsed);
+      }
+
+      uploaded++;
     } else {
       await upload(c, entry.path, parsed);
       uploaded++;

@@ -285,6 +285,7 @@ export function renderHuman(command: string, data: unknown, options: HumanOption
       return details("Error", [
         ["Message", row.message],
         ["Kind", row.kind],
+        ["Hint", row.hint],
         ["Request ID", row.correlationId],
         ["Phase", row.phase],
         ["Results", row.outcomes],
@@ -366,6 +367,124 @@ export function renderHuman(command: string, data: unknown, options: HumanOption
         ["Connection", row.online ? "Verified online" : "Not checked"],
         ...properties(object(row.profile), ["name", "endpoint", "accountId", "authentication"]),
       ]);
+    case "sync status": {
+      const issues = object(row.issues);
+      const tasks = object(row.tasks);
+      const drift = object(row.drift);
+
+      return (
+        details("Local sync status", [
+          ["Database", object(row.database).path],
+          ["Database present", object(row.database).exists],
+          ["Pending conflicts", issues.pending_conflicts],
+          ["Failed tasks", issues.failed_tasks],
+          ["Cancelled tasks", issues.cancelled_tasks],
+          ["Modified local files", issues.modified_local],
+          ["Missing local files", issues.missing_local],
+        ]) +
+        table(
+          ["ID", "STATE", "DRIVE", "LOCAL PATH", "LOCAL FILE", "COPIES"],
+          list(row.conflicts).map((item) => [
+            ...values(item, ["id", "conflict_state", "drive_name", "local_path", "local_exists"]),
+            list(item.conflict_copies).length,
+          ]),
+          "No conflicts.",
+        ) +
+        table(
+          ["TASK", "TYPE", "STATUS", "LOCAL PATH", "ERROR"],
+          [...list(tasks.active), ...list(tasks.failed), ...list(tasks.cancelled)].map((item) =>
+            values(item, ["id", "task_type", "status", "local_path", "error"]),
+          ),
+          "No active or failed tasks.",
+        ) +
+        table(
+          ["LOCAL PATH", "DRIFT", "RECORDED", "CURRENT"],
+          list(drift.entries).map((item) => [
+            item.local_path,
+            item.reason,
+            item.recorded_size ?? "—",
+            item.local_size ?? "—",
+          ]),
+          "No local snapshot drift detected.",
+        )
+      );
+    }
+
+    case "conflict list":
+      return table(
+        ["ID", "STATE", "DRIVE", "LOCAL PATH", "LOCAL FILE", "COPIES"],
+        list(data).map((item) => [
+          ...values(item, ["id", "conflict_state", "drive_name", "local_path", "local_exists"]),
+          list(item.conflict_copies).length,
+        ]),
+        "No conflicts.",
+      );
+    case "conflict show":
+      return (
+        details("Conflict", [
+          ["Id", row.id],
+          ["State", row.conflict_state],
+          ["Drive", row.drive_name ?? row.drive_id],
+          ["Local path", row.local_path],
+          ["Local exists", row.local_exists],
+          ["Local size", row.local_size === undefined ? "—" : humanBytes(row.local_size)],
+          ["Remote size", humanBytes(row.size)],
+          ["Remote updated", row.updated_at],
+        ]) +
+        table(
+          ["PRESERVED COPY"],
+          list(row.conflict_copies).map((copy) => [copy]),
+          "No preserved copies.",
+        )
+      );
+    case "conflict resolve":
+    case "conflict keep-local":
+    case "conflict keep-remote":
+    case "conflict save-as-new":
+      return details("Conflict resolved", [
+        ["Conflict", object(row.conflict).local_path],
+        ["Action", row.action],
+        ["State", row.conflict_state],
+        ["Upload task", row.upload_task_id],
+        ["Next step", row.note],
+      ]);
+    case "sync tasks":
+      return table(
+        ["ID", "TYPE", "STATUS", "LOCAL PATH", "ERROR"],
+        list(data).map((item) =>
+          values(item, ["id", "task_type", "status", "local_path", "error"]),
+        ),
+        "No sync tasks.",
+      );
+    case "sync retry":
+      return (
+        details("Sync tasks requeued", [
+          ["Retried", row.retried],
+          ["Skipped (already active)", row.skipped],
+        ]) +
+        table(
+          ["ID", "OUTCOME", "TYPE", "LOCAL PATH", "ACTIVE TASK"],
+          list(row.outcomes).map((item) =>
+            values(item, ["id", "status", "task_type", "local_path", "active_task_id"]),
+          ),
+          "No matching failed/cancelled tasks.",
+        )
+      );
+    case "sync reconcile":
+      return (
+        details("Sync drift reconciled", [
+          ["Checked", row.checked],
+          ["Truncated", row.truncated],
+          ["Queued uploads", list(row.queued).length],
+          ["Skipped conflicts", row.skipped_conflicts],
+          ["Missing local files", row.missing_local],
+        ]) +
+        table(
+          ["TASK", "LOCAL PATH"],
+          list(row.queued).map((item) => values(item, ["task_id", "local_path"])),
+          "No modified local files needed queueing.",
+        )
+      );
     case "account view":
       return details("Account", properties(row, ["nickname", "email", "id"]));
     case "account capacity":
