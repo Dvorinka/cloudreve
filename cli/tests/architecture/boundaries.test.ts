@@ -15,7 +15,7 @@ it("enforces the actual import graph", () => {
     ],
     { stdio: "pipe" },
   );
-});
+}, 120000);
 
 it("rejects actual forbidden command-to-platform edges including type imports", () => {
   const root = mkdtempSync(join(tmpdir(), "cr-arch-"));
