@@ -18,7 +18,11 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use cloudreve_api::{Client, api::ExplorerApi, models::explorer::FileURLService};
+use cloudreve_api::{
+    Client,
+    api::ExplorerApi,
+    models::explorer::{FileURLService, file_type},
+};
 use dashmap::DashMap;
 use futures::StreamExt;
 use tokio::io::AsyncWriteExt;
@@ -177,6 +181,24 @@ pub struct DownloadTask<'a> {
     progress_map: Arc<DashMap<String, TaskProgress>>,
 }
 
+/// A 0-byte file has no content entity, so it must be created locally.
+fn empty_file_is_local(file_size: u64, file_type_value: i32) -> bool {
+    file_size == 0 && file_type_value == file_type::FILE
+}
+
+#[cfg(test)]
+mod empty_file_tests {
+    use super::empty_file_is_local;
+    use cloudreve_api::models::explorer::file_type;
+
+    #[test]
+    fn only_empty_regular_files_skip_the_download() {
+        assert!(empty_file_is_local(0, file_type::FILE));
+        assert!(!empty_file_is_local(1, file_type::FILE));
+        assert!(!empty_file_is_local(0, file_type::FOLDER));
+    }
+}
+
 impl<'a> DownloadTask<'a> {
     pub fn new(
         inventory: Arc<InventoryDb>,
@@ -319,53 +341,64 @@ impl<'a> DownloadTask<'a> {
             .context("failed to get file info from remote")?;
 
         let file_size = file_info.size as u64;
+        let empty_local = empty_file_is_local(file_size, file_info.file_type);
         self.remote_file_info = Some(file_info);
 
-        // Get download URL from server using inventory metadata for entity validation
-        let mut request = FileURLService::default();
-        request.uris.push(uri.clone());
-        if self
-            .remote_file_info
-            .as_ref()
-            .map(|f| f.primary_entity.is_some())
-            .unwrap_or(false)
-        {
-            request.entity = self
+        // A 0-byte file has no content entity to hand out a URL for
+        // ("Entity not exist"), so it is created locally instead.
+        let download_url = if empty_local {
+            None
+        } else {
+            // Get download URL from server using inventory metadata for entity validation
+            let mut request = FileURLService::default();
+            request.uris.push(uri.clone());
+            if self
                 .remote_file_info
                 .as_ref()
-                .unwrap()
-                .primary_entity
-                .clone();
-        }
-
-        let entity_url_res = match self.cr_client.get_file_url(&request).await {
-            Err(e) if e.is_entity_not_exist() && request.entity.is_some() => {
-                // Entity id cached from a previous file info response may be
-                // stale; retry letting the server pick the primary entity.
-                let mut retry = request.clone();
-                retry.entity = None;
-                self.cr_client
-                    .get_file_url(&retry)
-                    .await
-                    .context("failed to get file url")?
+                .map(|f| f.primary_entity.is_some())
+                .unwrap_or(false)
+            {
+                request.entity = self
+                    .remote_file_info
+                    .as_ref()
+                    .unwrap()
+                    .primary_entity
+                    .clone();
             }
-            res => res.context("failed to get file url")?,
+
+            let entity_url_res = match self.cr_client.get_file_url(&request).await {
+                Err(e) if e.is_entity_not_exist() && request.entity.is_some() => {
+                    // Entity id cached from a previous file info response may be
+                    // stale; retry letting the server pick the primary entity.
+                    let mut retry = request.clone();
+                    retry.entity = None;
+                    self.cr_client
+                        .get_file_url(&retry)
+                        .await
+                        .context("failed to get file url")?
+                }
+                res => res.context("failed to get file url")?,
+            };
+
+            Some(
+                entity_url_res
+                    .urls
+                    .first()
+                    .context("no download URL in response")?
+                    .url
+                    .clone(),
+            )
         };
 
-        let download_url = entity_url_res
-            .urls
-            .first()
-            .context("no download URL in response")?
-            .url
-            .clone();
-
-        debug!(
-            target: "tasks::download",
-            task_id = %self.task.task_id,
-            download_url = %download_url,
-            file_size = file_size,
-            "Got download URL"
-        );
+        if let Some(url) = &download_url {
+            debug!(
+                target: "tasks::download",
+                task_id = %self.task.task_id,
+                download_url = %url,
+                file_size = file_size,
+                "Got download URL"
+            );
+        }
 
         // Create temp file for download
         let temp_dir = std::env::temp_dir();
@@ -385,9 +418,16 @@ impl<'a> DownloadTask<'a> {
         );
 
         // Download to temp file
-        let download_result = self
-            .download_to_temp(&download_url, &temp_path, tracker.clone(), &reporter)
-            .await;
+        let download_result = match &download_url {
+            Some(url) => {
+                self.download_to_temp(url, &temp_path, tracker.clone(), &reporter)
+                    .await
+            }
+            None => tokio::fs::File::create(&temp_path)
+                .await
+                .map(drop)
+                .context("failed to create empty file"),
+        };
 
         match download_result {
             Ok(()) => {

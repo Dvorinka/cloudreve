@@ -4,14 +4,18 @@ use crate::{
         placeholder::{ConvertOptions, LocalFileInfo, OpenOptions, UpdateOptions},
         placeholder_file::PlaceholderFile,
     },
-    drive::utils::notify_shell_change,
+    drive::utils::{notify_shell_change, run_on_shell_thread},
     inventory::{FileMetadata, InventoryDb, MetadataEntry},
 };
 use anyhow::{Context, Result};
 use chrono::DateTime;
 use cloudreve_api::models::explorer::{FileResponse, file_type};
 use nt_time::FileTime;
-use std::{ffi::OsString, path::PathBuf, sync::Arc};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use uuid::Uuid;
 use widestring::U16CString;
 use windows::{
@@ -310,42 +314,8 @@ impl CrPlaceholder {
             // Skip non-placeholder file
             return Ok(());
         }
-        let path_wide = U16CString::from_os_str(&self.local_path)
-            .context("failed to convert path to wide string")?;
-
-        unsafe {
-            // Create a Shell Item from the file path
-            let item: IShellItem2 = SHCreateItemFromParsingName(PCWSTR(path_wide.as_ptr()), None)
-                .context("failed to create shell item from path")?;
-
-            // Get the Property Store with read/write access for extrinsic properties
-            let flags = GPS_READWRITE | GPS_EXTRINSICPROPERTIESONLY;
-            let property_store: IPropertyStore = item
-                .GetPropertyStore(flags)
-                .context("failed to get property store")?;
-
-            // Prepare the PROPVARIANT to set or clear the error state
-            let prop_var = if set_error {
-                // Set error state: VT_UI4 with E_FAIL value
-                let mut pv = PROPVARIANT::default().as_raw().clone();
-                pv.Anonymous.Anonymous.vt = VT_UI4.0;
-                pv.Anonymous.Anonymous.Anonymous.ulVal = E_FAIL.0 as u32;
-                PROPVARIANT::from_raw(pv)
-            } else {
-                let pv = PROPVARIANT::default().as_raw().clone();
-                PROPVARIANT::from_raw(pv)
-            };
-
-            // Set the PKEY_LastSyncError property
-            property_store
-                .SetValue(&PKEY_LastSyncError, &prop_var)
-                .context("failed to set PKEY_LastSyncError value")?;
-
-            // Commit the changes
-            property_store
-                .Commit()
-                .context("failed to commit property store changes")?;
-        }
+        let path = self.local_path.clone();
+        run_on_shell_thread(move || write_sync_error_property(&path, set_error))?;
 
         tracing::debug!(
             target: "drive::placeholder",
@@ -356,4 +326,45 @@ impl CrPlaceholder {
 
         Ok(())
     }
+}
+
+fn write_sync_error_property(path: &Path, set_error: bool) -> Result<()> {
+    let path_wide = U16CString::from_os_str(path)
+        .context("failed to convert path to wide string")?;
+
+    unsafe {
+        // Create a Shell Item from the file path
+        let item: IShellItem2 = SHCreateItemFromParsingName(PCWSTR(path_wide.as_ptr()), None)
+            .context("failed to create shell item from path")?;
+
+        // Get the Property Store with read/write access for extrinsic properties
+        let flags = GPS_READWRITE | GPS_EXTRINSICPROPERTIESONLY;
+        let property_store: IPropertyStore = item
+            .GetPropertyStore(flags)
+            .context("failed to get property store")?;
+
+        // Prepare the PROPVARIANT to set or clear the error state
+        let prop_var = if set_error {
+            // Set error state: VT_UI4 with E_FAIL value
+            let mut pv = PROPVARIANT::default().as_raw().clone();
+            pv.Anonymous.Anonymous.vt = VT_UI4.0;
+            pv.Anonymous.Anonymous.Anonymous.ulVal = E_FAIL.0 as u32;
+            PROPVARIANT::from_raw(pv)
+        } else {
+            let pv = PROPVARIANT::default().as_raw().clone();
+            PROPVARIANT::from_raw(pv)
+        };
+
+        // Set the PKEY_LastSyncError property
+        property_store
+            .SetValue(&PKEY_LastSyncError, &prop_var)
+            .context("failed to set PKEY_LastSyncError value")?;
+
+        // Commit the changes
+        property_store
+            .Commit()
+            .context("failed to commit property store changes")?;
+    }
+
+    Ok(())
 }
