@@ -9,7 +9,7 @@ use crate::drive::commands::ManagerCommand;
 use crate::drive::commands::MountCommand;
 use crate::drive::event_blocker::EventBlocker;
 use crate::drive::ignore::{self, IgnoreMatcher};
-use crate::drive::sync::{SyncMode, group_fs_events};
+use crate::drive::sync::{FailedDeletes, SyncMode, group_fs_events};
 #[cfg(windows)]
 use crate::drive::utils::recycle_bin_url;
 use crate::inventory::{ConflictState, DrivePropsUpdate, InventoryDb, TaskRecord};
@@ -242,6 +242,7 @@ pub struct Mount {
     manager_command_tx: mpsc::UnboundedSender<ManagerCommand>,
     fs_watcher: Mutex<Option<FsWatcher>>,
     pub(crate) sync_lock: Mutex<()>,
+    pub(crate) failed_deletes: Mutex<FailedDeletes>,
     pub cr_client: Arc<Client>,
     pub inventory: Arc<InventoryDb>,
     pub task_queue: Arc<TaskQueue>,
@@ -366,6 +367,7 @@ impl Mount {
             manager_command_tx,
             fs_watcher: Mutex::new(None),
             sync_lock: Mutex::new(()),
+            failed_deletes: Mutex::new(FailedDeletes::default()),
             event_blocker: EventBlocker::new(),
             ignore_matcher: RwLock::new(ignore_matcher),
             status_flags: Arc::new(Mutex::new(MountStatusFlags::new())),

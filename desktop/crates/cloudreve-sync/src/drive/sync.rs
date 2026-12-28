@@ -229,6 +229,28 @@ pub enum SyncMode {
 
 const CONFLICT_PREFIX: &str = "__conflict__";
 
+/// Local paths whose deletion failed during the current `sync_paths` run.
+///
+/// A folder deleted on the server stays on disk when a child cannot be removed
+/// (e.g. blocked by Defender). It must not be uploaded back as a new folder.
+#[derive(Debug, Default)]
+pub(crate) struct FailedDeletes(HashSet<PathBuf>);
+
+impl FailedDeletes {
+    fn record(&mut self, path: &Path) {
+        self.0.insert(path.to_path_buf());
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// True if `folder` itself or anything below it could not be deleted.
+    fn blocks_recreate(&self, folder: &Path) -> bool {
+        self.0.iter().any(|failed| failed.starts_with(folder))
+    }
+}
+
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 enum SyncAction {
@@ -807,6 +829,8 @@ impl Mount {
     /// Syncs a list of local paths by grouping them under their parent directories.
     pub async fn sync_paths(&self, local_paths: Vec<PathBuf>, mode: SyncMode) -> Result<()> {
         let _sync_guard = self.sync_lock.lock().await;
+        // Every run retries the deletes, so only this run's failures count.
+        self.failed_deletes.lock().await.clear();
 
         if local_paths.is_empty() {
             tracing::debug!(target: "drive::sync", id = %self.id, "No paths provided for sync");
@@ -1269,6 +1293,7 @@ impl Mount {
                         error = ?err,
                         "Failed to delete local file/folder and inventory entry"
                     );
+                    self.failed_deletes.lock().await.record(path);
                     aggregate_error.push(path.clone(), anyhow::Error::from(err));
                 };
                 self.event_blocker
@@ -1276,6 +1301,15 @@ impl Mount {
             }
             SyncAction::CreateRemoteFolderIfExist { path } => {
                 if !path.exists() {
+                    return;
+                }
+                if self.failed_deletes.lock().await.blocks_recreate(path) {
+                    tracing::warn!(
+                        target: "drive::sync",
+                        id = %self.id,
+                        path = %path.display(),
+                        "Not re-creating remote folder, local delete failed"
+                    );
                     return;
                 }
                 tracing::info!(
@@ -2339,6 +2373,29 @@ mod tests {
             .get_or_insert_with(HashMap::new)
             .insert("sha256".to_string(), "b".repeat(64));
         assert_eq!(remote_change(&same_time, Some(&base)), RemoteChange::Newer);
+    }
+
+    #[test]
+    fn failed_child_delete_blocks_folder_recreate() {
+        let root = PathBuf::from("sync");
+        let folder = root.join("gone");
+        let mut failed = FailedDeletes::default();
+        assert!(!failed.blocks_recreate(&folder));
+
+        failed.record(&folder.join("sub").join("locked.txt"));
+        assert!(failed.blocks_recreate(&folder));
+        assert!(failed.blocks_recreate(&folder.join("sub")));
+        assert!(failed.blocks_recreate(&root));
+        // Siblings, including ones sharing a name prefix, are unaffected.
+        assert!(!failed.blocks_recreate(&root.join("gon")));
+        assert!(!failed.blocks_recreate(&root.join("kept")));
+
+        failed.clear();
+        assert!(!failed.blocks_recreate(&folder));
+
+        // The folder's own failed delete counts too.
+        failed.record(Path::new(&folder));
+        assert!(failed.blocks_recreate(&folder));
     }
 
     #[test]

@@ -1,4 +1,6 @@
 use std::path::PathBuf;
+#[cfg(windows)]
+use std::sync::{OnceLock, mpsc};
 
 use anyhow::{Context, Result};
 use cloudreve_api::models::uri::CrUri;
@@ -6,7 +8,10 @@ use url::Url;
 #[cfg(windows)]
 use widestring::U16CString;
 #[cfg(windows)]
-use windows::Win32::UI::Shell::{SHCNE_ID, SHCNF_PATHW, SHChangeNotify};
+use windows::Win32::{
+    System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx},
+    UI::Shell::{SHCNE_ID, SHCNF_PATHW, SHChangeNotify},
+};
 
 use crate::drive::mounts::DriveConfig;
 
@@ -94,6 +99,54 @@ pub fn recycle_bin_url(config: &DriveConfig) -> Result<String> {
     Ok(base.to_string())
 }
 
+#[cfg(windows)]
+type ShellJob = Box<dyn FnOnce() + Send>;
+
+/// Runs `job` on the one COM-initialized (STA) thread reserved for shell object calls.
+///
+/// Shell items and property stores must not be used from tokio workers: those have no
+/// apartment, and concurrent calls there were linked to heap corruption while a new local
+/// folder and its files finished uploading. On non-Windows platforms jobs run inline.
+pub fn run_on_shell_thread<T: Send + 'static>(
+    job: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    #[cfg(windows)]
+    {
+        static SHELL_THREAD: OnceLock<mpsc::Sender<ShellJob>> = OnceLock::new();
+        let sender = SHELL_THREAD.get_or_init(|| {
+            let (sender, jobs) = mpsc::channel::<ShellJob>();
+            std::thread::Builder::new()
+                .name("shell-sta".into())
+                .spawn(move || {
+                    // Never uninitialized: the thread lives as long as the process.
+                    if let Err(e) =
+                        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()
+                    {
+                        tracing::error!(target: "drive::utils", error = ?e, "Failed to initialize COM on shell thread");
+                    }
+                    for job in jobs {
+                        job();
+                    }
+                })
+                .expect("failed to spawn shell thread");
+            sender
+        });
+
+        let (reply, result) = mpsc::sync_channel(1);
+        sender
+            .send(Box::new(move || {
+                let _ = reply.send(job());
+            }))
+            .map_err(|_| anyhow::anyhow!("shell thread is gone"))?;
+        result.recv().context("shell job did not complete")?
+    }
+
+    #[cfg(not(windows))]
+    {
+        job()
+    }
+}
+
 /// Notifies the platform shell that a local file or directory changed.
 ///
 /// On Windows this calls `SHChangeNotify` so Explorer refreshes Cloud Files
@@ -102,14 +155,17 @@ pub fn recycle_bin_url(config: &DriveConfig) -> Result<String> {
 #[cfg(windows)]
 pub fn notify_shell_change(path: &PathBuf, event: SHCNE_ID) -> Result<()> {
     let utf16_path = U16CString::from_os_str(path.as_path())?;
-    unsafe {
-        SHChangeNotify(
-            event,
-            SHCNF_PATHW,
-            Some(utf16_path.as_ptr() as *const _),
-            None,
-        );
-    }
+    run_on_shell_thread(move || {
+        unsafe {
+            SHChangeNotify(
+                event,
+                SHCNF_PATHW,
+                Some(utf16_path.as_ptr() as *const _),
+                None,
+            );
+        }
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -128,6 +184,33 @@ pub fn notify_shell_change(_path: &PathBuf, _event: u32) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_on_shell_thread_returns_job_result() {
+        let value = run_on_shell_thread(|| Ok(41 + 1)).unwrap();
+        assert_eq!(value, 42);
+        let err = run_on_shell_thread::<()>(|| anyhow::bail!("job failed")).unwrap_err();
+        assert!(err.to_string().contains("job failed"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn jobs_from_many_threads_run_on_one_named_thread() {
+        let names: Vec<_> = (0..8)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    run_on_shell_thread(|| {
+                        let t = std::thread::current();
+                        Ok((t.id(), t.name().map(str::to_owned)))
+                    })
+                    .unwrap()
+                })
+            })
+            .map(|h| h.join().unwrap())
+            .collect();
+        assert!(names.iter().all(|n| *n == names[0]));
+        assert_eq!(names[0].1.as_deref(), Some("shell-sta"));
+    }
 
     #[test]
     fn local_path_to_cr_uri_encodes_spaces() {

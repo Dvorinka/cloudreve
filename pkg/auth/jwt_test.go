@@ -330,6 +330,28 @@ func TestValidateScopes(t *testing.T) {
 	}
 }
 
+func TestUndecodableTokenSubjectContinuesAsAnonymous(t *testing.T) {
+	encoder, err := hashid.New("undecodable-subject-test")
+	require.NoError(t, err)
+	secret := []byte("undecodable-subject-test-secret")
+	tokenAuth := NewTokenAuth(encoder, nil, secret, nil, logging.NewConsoleLogger(logging.LevelError), nil, nil)
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v4/site/config/basic", nil)
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, Claims{
+		TokenType: TokenTypeAccess,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject: hashid.EncodeFileID(encoder, 1), ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+		},
+	}).SignedString(secret)
+	require.NoError(t, err)
+	c.Request.Header.Set(AuthorizationHeader, TokenHeaderPrefix+token)
+
+	_, err = tokenAuth.VerifyAndRetrieveUser(c)
+	require.NoError(t, err)
+	require.Zero(t, inventory.UserIDFromContext(c))
+}
+
 func TestFirstPartyRequiresVerifiedAccessToken(t *testing.T) {
 	oldMode := gin.Mode()
 	gin.SetMode(gin.TestMode)
@@ -372,7 +394,7 @@ func TestFirstPartyRequiresVerifiedAccessToken(t *testing.T) {
 		},
 		{
 			name: "invalid user ID", tokenType: TokenTypeAccess, signingKey: secret,
-			subject: hashid.EncodeFileID(encoder, 1), expires: time.Now().Add(time.Hour), verifyError: true,
+			subject: hashid.EncodeFileID(encoder, 1), expires: time.Now().Add(time.Hour),
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

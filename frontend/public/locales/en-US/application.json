@@ -1348,7 +1348,10 @@
     "noProductsDescription": "When the site operator adds memberships or packs, they will show up here.",
     "buyWithCard": "Pay {{price}}",
     "paymentSuccess": "\"{{name}}\" activated",
-    "paymentPending": "Payment is being processed; your purchase will appear shortly"
+    "paymentPending": "Payment is being processed; your purchase will appear shortly",
+    "checkPaymentStatus": "I've paid, check status",
+    "oneYear": "1 year",
+    "years": "{{count}} years"
   },
   "announcement": {
     "title": "Announcement",
