@@ -1283,7 +1283,10 @@
     "noProductsDescription": "当站点管理员添加会员或套餐后，商品会显示在这里。",
     "buyWithCard": "支付 {{price}}",
     "paymentSuccess": "\"{{name}}\" 已生效",
-    "paymentPending": "支付处理中，商品稍后到账"
+    "paymentPending": "支付处理中，商品稍后到账",
+    "checkPaymentStatus": "我已支付，查询状态",
+    "oneYear": "1 年",
+    "years": "{{count}} 年"
   },
   "announcement": {
     "title": "公告",

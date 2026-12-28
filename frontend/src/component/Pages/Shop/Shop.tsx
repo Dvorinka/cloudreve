@@ -1,4 +1,4 @@
-import { Button, Chip, Container, Grid2, Paper, Stack, Typography } from "@mui/material";
+import { Alert, Button, Chip, Container, Grid2, Paper, Stack, Typography } from "@mui/material";
 import dayjs from "dayjs";
 import { useSnackbar } from "notistack";
 import { useEffect, useMemo, useState } from "react";
@@ -32,6 +32,8 @@ const Shop = () => {
   const [skus, setSkus] = useState<ShopSku[] | undefined>(undefined);
   const [info, setInfo] = useState<CreditInfo | undefined>(undefined);
   const [buying, setBuying] = useState<string | undefined>(undefined);
+  const [pendingOrder, setPendingOrder] = useState<string | undefined>(undefined);
+  const [checkingOrder, setCheckingOrder] = useState(false);
   const paymentEnabled = useAppSelector((state) => state.siteConfig.basic.config.payment_enabled === true);
   const paymentCurrency = useAppSelector((state) => state.siteConfig.basic.config.payment_currency ?? "usd");
 
@@ -44,38 +46,38 @@ const Shop = () => {
     loadInfo();
   }, []);
 
+  const checkOrder = (orderId: string, attempts: number) => {
+    setCheckingOrder(true);
+    dispatch(getPaymentOrder(orderId))
+      .then((order) => {
+        if (order.status === "paid") {
+          setPendingOrder(undefined);
+          setCheckingOrder(false);
+          enqueueSnackbar(t("shop.paymentSuccess", { name: order.sku_name }), { variant: "success" });
+          loadInfo();
+          return;
+        }
+        if (order.status === "pending" && attempts > 0) {
+          setTimeout(() => checkOrder(orderId, attempts - 1), 1500);
+          return;
+        }
+        setCheckingOrder(false);
+        setPendingOrder(orderId);
+        enqueueSnackbar(t("shop.paymentPending"), { variant: "info" });
+      })
+      .catch(() => {
+        setCheckingOrder(false);
+        setPendingOrder(orderId);
+      });
+  };
+
   // Returning from a hosted checkout carries ?checkout=<order>. Poll the
   // order until it settles, then refresh balances.
   useEffect(() => {
     const orderId = searchParams.get("checkout");
-    if (!orderId) {
-      return;
+    if (orderId) {
+      checkOrder(orderId, 20);
     }
-    let cancelled = false;
-    let attempts = 0;
-    const poll = () => {
-      dispatch(getPaymentOrder(orderId))
-        .then((order) => {
-          if (cancelled) {
-            return;
-          }
-          if (order.status === "paid") {
-            enqueueSnackbar(t("shop.paymentSuccess", { name: order.sku_name }), { variant: "success" });
-            loadInfo();
-            return;
-          }
-          if (order.status === "pending" && attempts++ < 20) {
-            setTimeout(poll, 1500);
-            return;
-          }
-          enqueueSnackbar(t("shop.paymentPending"), { variant: "info" });
-        })
-        .catch(() => undefined);
-    };
-    poll();
-    return () => {
-      cancelled = true;
-    };
   }, []);
 
   const tabs = useMemo(
@@ -126,10 +128,16 @@ const Shop = () => {
   };
 
   const skuSubtitle = (s: ShopSku) => {
-    const parts = [
-      s.type === "group" ? s.group : sizeToString(s.amount),
-      s.duration > 0 ? formatDuration(dayjs.duration(s.duration, "seconds")) : t("shop.permanent"),
-    ];
+    const yearSeconds = 365 * 24 * 60 * 60;
+    const duration =
+      s.duration > 0
+        ? s.duration >= yearSeconds && s.duration % yearSeconds === 0
+          ? s.duration === yearSeconds
+            ? t("shop.oneYear")
+            : t("shop.years", { count: s.duration / yearSeconds })
+          : formatDuration(dayjs.duration(s.duration, "seconds"))
+        : t("shop.permanent");
+    const parts = [s.type === "group" ? s.group : sizeToString(s.amount), duration];
     return parts.filter(Boolean).join(" · ");
   };
 
@@ -143,6 +151,24 @@ const Shop = () => {
           }
         />
         <ResponsiveTabs value={tab} onChange={(_e, v) => setTab(v)} tabs={tabs} />
+        {pendingOrder && (
+          <Alert
+            severity="info"
+            sx={{ mt: 2, alignItems: "center", flexWrap: "wrap", gap: 1 }}
+            action={
+              <Button
+                color="inherit"
+                size="small"
+                disabled={checkingOrder}
+                onClick={() => checkOrder(pendingOrder, 20)}
+              >
+                {t("shop.checkPaymentStatus")}
+              </Button>
+            }
+          >
+            {t("shop.paymentPending")}
+          </Alert>
+        )}
         {tab === ShopPageTab.Redeem && (
           <Paper variant="outlined" sx={{ p: 2, maxWidth: 480 }}>
             <Typography variant="subtitle2" gutterBottom>
