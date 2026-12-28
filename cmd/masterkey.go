@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/cloudreve/Cloudreve/v4/application/constants"
 	"github.com/cloudreve/Cloudreve/v4/application/dependency"
 	"github.com/cloudreve/Cloudreve/v4/ent/entity"
 	"github.com/cloudreve/Cloudreve/v4/inventory/types"
@@ -29,6 +30,16 @@ func init() {
 
 	masterKeyGenerateCmd.Flags().StringVarP(&outputToFile, "output", "o", "", "Output master key to file instead of stdout")
 	masterKeyRotateCmd.Flags().StringVarP(&newMasterKeyFile, "new-key", "n", "", "Path to file containing the new master key (base64 encoded).")
+}
+
+// newMasterKeyDependency needs the DB version: without it opening the DB starts a migration that panics with
+// "Invalid Semantic Version".
+func newMasterKeyDependency() dependency.Dep {
+	return dependency.NewDependency(
+		dependency.WithConfigPath(confPath),
+		dependency.WithRequiredDbVersion(constants.BackendVersion),
+		dependency.WithProFlag(constants.IsProBool),
+	)
 }
 
 var masterKeyCmd = &cobra.Command{
@@ -75,9 +86,7 @@ var masterKeyGetCmd = &cobra.Command{
 	Long:  "Retrieve and display the current master encryption key from the configured vault (setting, env, or file).",
 	Run: func(cmd *cobra.Command, args []string) {
 		ctx := context.Background()
-		dep := dependency.NewDependency(
-			dependency.WithConfigPath(confPath),
-		)
+		dep := newMasterKeyDependency()
 		logger := dep.Logger()
 
 		// Get the master key vault
@@ -110,9 +119,7 @@ This operation:
 Warning: This is a critical operation. Make sure to backup your database before proceeding.`,
 	Run: func(cmd *cobra.Command, args []string) {
 		ctx := context.Background()
-		dep := dependency.NewDependency(
-			dependency.WithConfigPath(confPath),
-		)
+		dep := newMasterKeyDependency()
 		logger := dep.Logger()
 
 		logger.Info("Starting master key rotation...")
