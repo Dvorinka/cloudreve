@@ -31,6 +31,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -53,14 +60,19 @@ fun SearchTopBar(
     TopAppBar(
         title = {
             val style = LocalTextStyle.current.merge(MaterialTheme.typography.bodyLarge)
+            val focusManager = LocalFocusManager.current
+            var field by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
             BasicTextField(
-                value = text,
-                onValueChange = onTextChange,
+                value = field.copy(text = text),
+                onValueChange = {
+                    field = it
+                    if (text != it.text) onTextChange(it.text)
+                },
                 singleLine = true,
                 textStyle = style.copy(color = MaterialTheme.colorScheme.onSurface),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { }),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(focus),
@@ -90,7 +102,7 @@ fun SearchTopBar(
 }
 
 /**
- * Results with scope and type chips above them. The scope chip pair only
+ * Results with scope chips and type tabs above them. The scope chip pair only
  * appears when the search was opened from inside a folder.
  */
 @Composable
@@ -102,14 +114,11 @@ fun SearchResults(
     actionsFor: (FileObject) -> FileActions,
 ) {
     Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (openedFrom != null) {
+        if (openedFrom != null) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 FilterChip(
                     selected = state.searchScope != null,
                     onClick = { viewModel.setSearchScope(openedFrom) },
@@ -120,14 +129,14 @@ fun SearchResults(
                     onClick = { viewModel.setSearchScope(null) },
                     label = { Text("Everywhere") },
                 )
-                Box(Modifier.size(8.dp))
             }
-            listOf(Category.IMAGES, Category.VIDEOS, Category.AUDIO, Category.DOCUMENTS).forEach { c ->
-                FilterChip(
-                    selected = state.searchType == c,
-                    onClick = { viewModel.setSearchType(if (state.searchType == c) null else c) },
-                    label = { Text(c.label) },
-                )
+        }
+        val types = listOf(null, Category.IMAGES, Category.VIDEOS, Category.AUDIO, Category.DOCUMENTS)
+        WorkspaceTabs(types.indexOf(state.searchType).coerceAtLeast(0)) {
+            types.forEach { type ->
+                WorkspaceTab(type?.label ?: "All", state.searchType == type) {
+                    viewModel.setSearchType(type)
+                }
             }
         }
 

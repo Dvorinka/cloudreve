@@ -36,11 +36,9 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -70,8 +68,6 @@ import org.cloudreve.android.data.DownloadBadgeState
 import org.cloudreve.android.data.DownloadedEntry
 import org.cloudreve.android.data.DriveAccount
 import org.cloudreve.android.data.FavoriteEntry
-import org.cloudreve.android.ui.theme.CloudreveCard
-import org.cloudreve.android.ui.theme.CloudrevePalette
 import java.io.File
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -184,6 +180,15 @@ fun OfflineScreen(
                     },
                     onOpenMenu = onOpenMenu,
                     onBack = onBack.takeIf { showBack },
+                    actions = {
+                        if (favorites.isNotEmpty()) {
+                            TextButton(onClick = onRefreshAll) {
+                                Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Update")
+                            }
+                        }
+                    },
                 )
             },
         ) { padding ->
@@ -197,86 +202,26 @@ fun OfflineScreen(
                 }
             } else {
                 Column(Modifier.fillMaxSize().padding(padding)) {
-                    CloudreveCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                    ) {
-                        Row(
-                            Modifier.padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(CloudrevePalette.success().copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    Icons.Rounded.DownloadDone,
-                                    contentDescription = null,
-                                    tint = CloudrevePalette.success(),
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(formatSize(totalBytes), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    "${allItems.size} remembered ${if (allItems.size == 1) "file" else "files"} on device",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            if (favorites.isNotEmpty()) {
-                                TextButton(onClick = onRefreshAll) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Update")
-                                }
-                            }
+                    WorkspaceTabs(filter.ordinal) {
+                        WorkspaceTab("All (${allItems.size})", filter == SavedFilter.ALL) { filter = SavedFilter.ALL }
+                        WorkspaceTab("Downloaded (${downloads.size})", filter == SavedFilter.DOWNLOADED) {
+                            filter = SavedFilter.DOWNLOADED
+                        }
+                        WorkspaceTab("Offline (${favorites.size})", filter == SavedFilter.OFFLINE) {
+                            filter = SavedFilter.OFFLINE
                         }
                     }
-
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        FilterChip(
-                            selected = filter == SavedFilter.ALL,
-                            onClick = { filter = SavedFilter.ALL },
-                            label = { Text("All (${allItems.size})") },
+                    ListFilter(
+                        query, { query = it }, "Filter saved files",
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                    if (filtered.isEmpty()) {
+                        EmptyState(
+                            icon = Icons.Rounded.Search,
+                            title = "No matching files",
+                            action = "Show all saved files" to { query = ""; filter = SavedFilter.ALL },
                         )
-                        FilterChip(
-                            selected = filter == SavedFilter.DOWNLOADED,
-                            onClick = { filter = SavedFilter.DOWNLOADED },
-                            label = { Text("Downloaded (${allItems.count { it.downloaded != null }})") },
-                        )
-                        FilterChip(
-                            selected = filter == SavedFilter.OFFLINE,
-                            onClick = { filter = SavedFilter.OFFLINE },
-                            label = { Text("Offline (${favorites.size})") },
-                        )
-                    }
-
-                    if (allItems.size >= 2) {
-                        OutlinedTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            placeholder = { Text("Filter saved files") },
-                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
-                        )
-                    }
-
-                    LazyColumn(
+                    } else LazyColumn(
                         Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
                     ) {
@@ -341,7 +286,7 @@ private fun SavedRow(
                     Modifier
                         .fillMaxSize()
                         .clip(RoundedCornerShape(11.dp))
-                        .background(kind.tint.copy(alpha = 0.16f)),
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                     contentAlignment = Alignment.Center,
                 ) {
                     val thumbModel: Any? = when {
@@ -355,11 +300,11 @@ private fun SavedRow(
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
-                            error = { Icon(kind.icon, null, tint = kind.tint, modifier = Modifier.size(22.dp)) },
-                            loading = { Icon(kind.icon, null, tint = kind.tint, modifier = Modifier.size(22.dp)) },
+                            error = { FileGlyph(file, 32.dp) },
+                            loading = { FileGlyph(file, 32.dp) },
                         )
                     } else {
-                        Icon(kind.icon, contentDescription = null, tint = kind.tint, modifier = Modifier.size(22.dp))
+                        FileGlyph(file, 32.dp)
                     }
                 }
                 Box(

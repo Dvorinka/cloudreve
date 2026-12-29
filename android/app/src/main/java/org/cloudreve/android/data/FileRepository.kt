@@ -12,7 +12,9 @@ import org.cloudreve.android.api.DeleteFileRequest
 import org.cloudreve.android.api.FileObject
 import org.cloudreve.android.api.FileUrlRequest
 import org.cloudreve.android.api.ListFileResponse
+import org.cloudreve.android.api.MetadataPatch
 import org.cloudreve.android.api.MoveFileRequest
+import org.cloudreve.android.api.PatchMetadataRequest
 import org.cloudreve.android.api.RenameFileRequest
 import org.cloudreve.android.api.RestoreFileRequest
 import org.cloudreve.android.api.ShareCreateRequest
@@ -364,6 +366,11 @@ class FileRepository(private val api: ApiClient) {
         api.service().createViewerSession(
             ViewerSessionRequest(uri = uri, version = version, viewerId = viewerId, preferredAction = "view"),
         ).unwrap()
+
+    suspend fun setFolderColor(uri: String, color: String?) {
+        val patch = MetadataPatch(FileObject.METADATA_ICON_COLOR, color.orEmpty(), remove = color == null)
+        api.service().patchMetadata(PatchMetadataRequest(listOf(uri), listOf(patch))).unwrapEmpty()
+    }
 
     suspend fun rename(uri: String, newName: String) {
         api.service().renameFile(RenameFileRequest(uri = uri, newName = newName)).unwrapEmpty()

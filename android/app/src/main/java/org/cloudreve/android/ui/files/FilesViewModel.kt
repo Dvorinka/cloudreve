@@ -222,7 +222,7 @@ class FilesViewModel(
     private val onSessionExpired: suspend () -> Unit,
 ) : ViewModel() {
 
-    private val _state = MutableStateFlow(FilesUiState())
+    private val _state = MutableStateFlow(FilesUiState(loading = true))
     val state: StateFlow<FilesUiState> = _state
 
     private val thumbCache = ConcurrentHashMap<String, Pair<String, Long>>()
@@ -253,7 +253,6 @@ class FilesViewModel(
         observeUploadsAndDownloads()
         loadBackupStats()
         loadCapacity()
-        refresh()
         viewModelScope.launch { cameraSettings.snapshot.collect { loadBackupStats() } }
         syncFolderSettings?.let { settings ->
             viewModelScope.launch {
@@ -288,7 +287,7 @@ class FilesViewModel(
             viewSettings.prefs.collect { prefs ->
                 val sortChanged = prefs.sort != _state.value.view.sort
                 _state.value = _state.value.copy(view = prefs)
-                if (!first && sortChanged) refresh()
+                if (first || sortChanged) refresh()
                 first = false
             }
         }
@@ -428,10 +427,11 @@ class FilesViewModel(
     }
 
     fun refresh() {
-        val uri = _state.value.currentUri
-        val accountId = _state.value.activeAccountId
+        val request = _state.value
+        val uri = request.currentUri
+        val accountId = request.activeAccountId
         val cacheKey = "$accountId|$uri"
-        val cached = listingCache[cacheKey]?.takeIf { it.sortKey == _state.value.view.sort }
+        val cached = listingCache[cacheKey]?.takeIf { it.sortKey == request.view.sort }
         _state.value = _state.value.copy(
             loading = cached == null,
             revalidating = cached != null,
@@ -444,8 +444,9 @@ class FilesViewModel(
         viewModelScope.launch {
             withContext(Dispatchers.IO) { downloadStore?.pruneMissing() }
             try {
+                if (!isCurrentListing(request)) return@launch
                 val res = list(uri)
-                if (_state.value.currentUri != uri || _state.value.activeAccountId != accountId) return@launch
+                if (!isCurrentListing(request)) return@launch
                 val files = sortFiles(res.files)
                 listingCache[cacheKey] = Listing(files, res.pagination.nextToken, _state.value.view.sort)
                 _state.value = _state.value.copy(
@@ -456,7 +457,7 @@ class FilesViewModel(
                 )
                 prefetchThumbs(files)
             } catch (e: Exception) {
-                if (_state.value.currentUri != uri || _state.value.activeAccountId != accountId) return@launch
+                if (!isCurrentListing(request)) return@launch
                 if (!handleSessionExpiry(e)) {
                     _state.value = _state.value.copy(
                         loading = false,
@@ -479,7 +480,7 @@ class FilesViewModel(
         viewModelScope.launch {
             try {
                 val res = list(uri, token)
-                if (_state.value.currentUri != uri || _state.value.activeAccountId != accountId) return@launch
+                if (!isCurrentListing(s)) return@launch
                 val files = sortFiles(_state.value.files + res.files)
                 listingCache["$accountId|$uri"] = Listing(files, res.pagination.nextToken, _state.value.view.sort)
                 _state.value = _state.value.copy(
@@ -488,11 +489,17 @@ class FilesViewModel(
                     nextToken = res.pagination.nextToken,
                 )
             } catch (e: Exception) {
-                if (_state.value.currentUri == uri) {
+                if (isCurrentListing(s)) {
                     _state.value = _state.value.copy(loadingMore = false, snackbar = (e.message).toMessage())
                 }
             }
         }
+    }
+
+    private fun isCurrentListing(request: FilesUiState): Boolean {
+        val current = _state.value
+        return current.activeAccountId == request.activeAccountId &&
+            current.currentUri == request.currentUri && current.view.sort == request.view.sort
     }
 
     private suspend fun list(uri: String, token: String? = null) =
@@ -517,7 +524,7 @@ class FilesViewModel(
 
     fun navigateTo(file: FileObject) {
         if (!file.isFolder) return
-        _state.value = _state.value.copy(currentUri = file.path, home = false, activeTab = AppTab.FILES)
+        _state.value = _state.value.copy(currentUri = file.path, home = false, showAllDrives = false, activeTab = AppTab.FILES)
         refresh()
     }
 
@@ -1006,14 +1013,6 @@ class FilesViewModel(
         return dest
     }
 
-    fun previewableSiblings(file: FileObject): List<FileObject> {
-        val kind = FileKind.of(file)
-        val gallery = kind == FileKind.IMAGE || kind == FileKind.VIDEO
-        return _state.value.files.filter {
-            !it.isFolder && if (gallery) FileKind.of(it).let { k -> k == FileKind.IMAGE || k == FileKind.VIDEO } else FileKind.of(it) == kind
-        }.ifEmpty { listOf(file) }
-    }
-
     // ---- view preferences -------------------------------------------------
 
     fun toggleViewMode() {
@@ -1046,8 +1045,8 @@ class FilesViewModel(
         _state.value = _state.value.copy(selected = if (paths.all { it in cur }) cur - paths.toSet() else cur + paths)
     }
 
-    fun selectAll() {
-        _state.value = _state.value.copy(selected = _state.value.files.map { it.path }.toSet())
+    fun selectAll(visibleFiles: List<FileObject>) {
+        _state.value = _state.value.copy(selected = visibleFiles.map { it.path }.toSet())
     }
 
     fun clearSelection() {
@@ -1084,7 +1083,7 @@ class FilesViewModel(
 
     fun openSearch() {
         val s = _state.value
-        val scope = if (!s.home && !s.virtual && !CrUri.isRoot(s.currentUri)) s.currentUri else null
+        val scope = if (!s.home && !s.showAllDrives && !s.virtual && !CrUri.isRoot(s.currentUri)) s.currentUri else null
         _state.value = s.copy(searchQuery = "", searchScope = scope, searchType = null, searchResults = emptyList(), selected = emptySet())
     }
 
@@ -1191,6 +1190,30 @@ class FilesViewModel(
                     if (parent == _state.value.currentUri) refresh()
                 }
                 .onFailure { _state.value = _state.value.copy(snackbar = it.message.toMessage()) }
+        }
+    }
+
+    fun setFolderColor(file: FileObject, color: String?) {
+        if (!file.isFolder || !file.path.startsWith("${CrUri.MY_PREFIX}/")) return
+        val accountId = _state.value.activeAccountId
+        val repository = repo()
+        viewModelScope.launch {
+            try {
+                repository.setFolderColor(file.path, color)
+                val parent = CrUri.parent(file.path)
+                listingCache.remove("$accountId|$parent")
+                val current = _state.value
+                if (current.activeAccountId == accountId) {
+                    if (current.searchQuery != null) runSearch()
+                    if (current.currentUri == parent && !current.selecting) refresh()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (_state.value.activeAccountId == accountId && !handleSessionExpiry(e)) {
+                    _state.value = _state.value.copy(snackbar = (e.message ?: "Could not change folder color").toMessage())
+                }
+            }
         }
     }
 

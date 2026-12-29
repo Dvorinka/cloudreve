@@ -11,6 +11,7 @@ import retrofit2.http.FormUrlEncoded
 import retrofit2.http.GET
 import retrofit2.http.HTTP
 import retrofit2.http.Header
+import retrofit2.http.PATCH
 import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Path
@@ -92,6 +93,9 @@ interface ApiService {
 
     @POST("api/v4/file/create")
     suspend fun createFile(@Body request: CreateFileRequest): Response<ApiResponse<FileObject>>
+
+    @PATCH("api/v4/file/metadata")
+    suspend fun patchMetadata(@Body request: PatchMetadataRequest): Response<ApiResponse<Unit>>
 
     @POST("api/v4/file/rename")
     suspend fun renameFile(@Body request: RenameFileRequest): Response<ApiResponse<Unit>>

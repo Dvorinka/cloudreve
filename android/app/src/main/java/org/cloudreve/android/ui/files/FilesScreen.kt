@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -42,6 +44,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.rounded.Add
@@ -84,8 +87,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -128,8 +133,6 @@ fun FilesScreen(
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
-    val listState = rememberLazyListState()
-    val gridState = rememberLazyGridState()
 
     var mkdirOpen by remember { mutableStateOf(false) }
     var newFileDefault by remember { mutableStateOf<String?>(null) }
@@ -153,6 +156,17 @@ fun FilesScreen(
     val searchFocus = remember { FocusRequester() }
 
     val inSearch = state.searchQuery != null
+    var filter by rememberSaveable(state.activeAccountId, state.currentUri, state.activeTab, state.showAllDrives) {
+        mutableStateOf("")
+    }
+    val filtering = filter.isNotBlank()
+    val visibleFiles = remember(state.files, filter) { state.files.filterByName(filter) }
+    val listing = if (filtering) state.copy(files = visibleFiles) else state
+    // A changed sort must start at the first result, even if the previous top item still exists.
+    val (listState, gridState) = key(state.activeAccountId, state.currentUri, state.view.sort, filter) {
+        rememberLazyListState() to rememberLazyGridState()
+    }
+    val searchListState = rememberLazyListState()
 
     var pendingUpload by remember { mutableStateOf<PendingUpload?>(null) }
     val haptics = LocalHapticFeedback.current
@@ -175,8 +189,6 @@ fun FilesScreen(
         }
     }
 
-    LaunchedEffect(Unit) { if (state.activeTab == AppTab.FILES && state.files.isEmpty()) viewModel.refresh() }
-
     LaunchedEffect(state.snackbar) {
         val msg = state.snackbar ?: return@LaunchedEffect
         val result = snackbar.showSnackbar(
@@ -194,8 +206,12 @@ fun FilesScreen(
         viewModel.consumePendingOpenLocal()
     }
 
-    LaunchedEffect(listState, gridState, state.effectiveMode) {
-        val lastVisible = if (state.effectiveMode == ViewMode.GRID) {
+    LaunchedEffect(listState, gridState, inSearch, state.effectiveMode, state.activeTab, state.showAllDrives) {
+        // The inline filter only covers loaded items. Never fetch the whole drive for a sparse match.
+        if (!inSearch && filtering) return@LaunchedEffect
+        val lastVisible = if (inSearch) {
+            snapshotFlow { searchListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
+        } else if (state.effectiveMode == ViewMode.GRID) {
             snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
         } else {
             snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
@@ -216,8 +232,9 @@ fun FilesScreen(
 
     fun openSearch() {
         val s = state
-        searchOpenedFrom = if (s.activeTab == AppTab.FILES && !s.virtual && !CrUri.isRoot(s.currentUri)) s.currentUri else null
+        searchOpenedFrom = if (!s.showAllDrives && !s.virtual && !CrUri.isRoot(s.currentUri)) s.currentUri else null
         viewModel.openSearch()
+        if (filtering) viewModel.search(filter.trim())
     }
 
     fun closeSearch() {
@@ -236,7 +253,7 @@ fun FilesScreen(
             openWithSystemApp(file)
             return
         }
-        val siblings = if (inSearch || state.activeTab != AppTab.FILES) listOf(file) else viewModel.previewableSiblings(file)
+        val siblings = if (inSearch || state.activeTab != AppTab.FILES) listOf(file) else visibleFiles.previewableSiblings(file)
         preview = siblings to siblings.indexOfFirst { it.path == file.path }.coerceAtLeast(0)
     }
 
@@ -268,7 +285,7 @@ fun FilesScreen(
         onMore = { sheetTarget = file },
     )
 
-    val canGoBack = drawerState.isOpen || state.selecting || inSearch || state.showAllDrives ||
+    val canGoBack = drawerState.isOpen || state.selecting || inSearch || filter.isNotEmpty() || state.showAllDrives ||
         state.activeTab != AppTab.FILES || state.virtual || !CrUri.isRoot(state.currentUri)
 
     BackHandler(enabled = canGoBack) {
@@ -276,6 +293,7 @@ fun FilesScreen(
             drawerState.isOpen -> scope.launch { drawerState.close() }
             state.selecting -> viewModel.clearSelection()
             inSearch -> closeSearch()
+            filter.isNotEmpty() -> filter = ""
             else -> viewModel.navigateUp()
         }
     }
@@ -324,7 +342,7 @@ fun FilesScreen(
         },
     ) {
         Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
             topBar = {
                 when {
                     state.activeTab == AppTab.SHARES || state.activeTab == AppTab.OFFLINE || state.activeTab == AppTab.ACTIVITY -> {
@@ -351,15 +369,9 @@ fun FilesScreen(
                             when (mode) {
                                 "select" -> SelectionTopBar(
                                     count = state.selected.size,
-                                    total = state.files.size,
-                                    inTrash = state.inTrash,
+                                    total = visibleFiles.size,
                                     onClose = { viewModel.clearSelection() },
-                                    onSelectAll = { viewModel.selectAll() },
-                                    onMove = { movePick = state.selected.toList() to false },
-                                    onCopy = { movePick = state.selected.toList() to true },
-                                    onCompress = { compressPaths = state.selected.toList() },
-                                    onDelete = { if (state.inTrash) deleteForeverTarget = state.selected.toList() else deleteSelectedOpen = true },
-                                    onRestore = { viewModel.restore(state.selected.toList()) },
+                                    onSelectAll = { viewModel.selectAll(visibleFiles) },
                                 )
                                 "search" -> SearchTopBar(
                                     text = state.searchQuery.orEmpty(),
@@ -370,11 +382,12 @@ fun FilesScreen(
                                 else -> FolderTopBar(
                                     account = state.activeAccount,
                                     showingAllDrives = state.showAllDrives,
+                                    onSearch = { openSearch() },
                                     onOpenMenu = openDrawer,
                                     onOpenDrivePicker = { drivePickerOpen = true },
                                     onBack = if (atExplorerRoot || state.showAllDrives) null else ({ viewModel.navigateUp() }),
-                                    onSelect = { state.files.firstOrNull()?.let { viewModel.toggleSelected(it) } },
-                                    canSelect = !state.showAllDrives && state.files.isNotEmpty(),
+                                    onSelect = { visibleFiles.firstOrNull()?.let { viewModel.toggleSelected(it) } },
+                                    canSelect = !state.showAllDrives && visibleFiles.isNotEmpty(),
                                     onRefresh = {
                                         viewModel.refresh()
                                         viewModel.recheckRoutes()
@@ -388,7 +401,16 @@ fun FilesScreen(
                 }
             },
             bottomBar = {
-                if (showBottomBar) {
+                if (state.selecting && movePick == null) {
+                    SelectionActions(
+                        inTrash = state.inTrash,
+                        onMove = { movePick = state.selected.toList() to false },
+                        onCopy = { movePick = state.selected.toList() to true },
+                        onCompress = { compressPaths = state.selected.toList() },
+                        onDelete = { if (state.inTrash) deleteForeverTarget = state.selected.toList() else deleteSelectedOpen = true },
+                        onRestore = { viewModel.restore(state.selected.toList()) },
+                    )
+                } else if (showBottomBar) {
                     Column {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         NavigationBar(
@@ -553,12 +575,8 @@ fun FilesScreen(
                             .fillMaxSize()
                             .padding(padding),
                     ) {
-                        Column(Modifier.fillMaxSize()) {
+                        Column(Modifier.fillMaxSize().consumeWindowInsets(padding).imePadding()) {
                             if (!inSearch && !state.selecting) {
-                                FolderCommands(
-                                    onSearch = { openSearch() },
-                                    onNew = if (state.showAllDrives || state.virtual) null else ({ addSheetOpen = true }),
-                                )
                                 if (!state.showAllDrives && !atExplorerRoot && !state.virtual) {
                                     BreadcrumbBar(
                                         currentUri = state.currentUri,
@@ -568,21 +586,36 @@ fun FilesScreen(
                                 }
                                 FolderHeading(
                                     title = if (state.showAllDrives) "All drives" else state.folderName,
-                                    subtitle = if (state.showAllDrives) "${state.accounts.size} connected servers" else state.itemCountLabel,
+                                    subtitle = when {
+                                        state.showAllDrives -> "${state.accounts.size} connected servers"
+                                        filtering -> "${visibleFiles.size} of ${state.files.size} loaded"
+                                        else -> state.itemCountLabel
+                                    },
                                     activeRoute = state.activeRoute.takeUnless { state.showAllDrives },
-                                    viewMode = state.effectiveMode,
-                                    sort = state.view.sort.takeUnless { state.virtual || state.showAllDrives },
-                                    onToggleView = if (state.showAllDrives) null else ({ viewModel.toggleViewMode() }),
-                                    onSort = { viewModel.sortBy(it) },
+                                    onNew = if (state.showAllDrives || state.virtual) null else ({ addSheetOpen = true }),
                                 )
                                 if (atExplorerRoot || state.virtual) {
-                                    CategoryChipsRow(
+                                    CategoryTabs(
                                         activeCategory = state.category,
                                         onMyFiles = { viewModel.openMyFiles() },
                                         onCategory = { cat -> viewModel.openCategory(cat) },
                                     )
+                                } else {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                 }
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                if (!state.showAllDrives) {
+                                    key(state.activeAccountId, state.currentUri) {
+                                        FolderCommands(
+                                            filter = filter,
+                                            onFilter = { filter = it },
+                                            onSearch = { openSearch() },
+                                            viewMode = state.effectiveMode,
+                                            sort = state.view.sort.takeUnless { state.virtual },
+                                            onToggleView = { viewModel.toggleViewMode() },
+                                            onSort = { viewModel.sortBy(it) },
+                                        )
+                                    }
+                                }
                             }
                             if (state.revalidating && !inSearch) {
                                 LinearProgressIndicator(
@@ -613,7 +646,7 @@ fun FilesScreen(
                                         inSearch -> SearchResults(
                                             state = state,
                                             viewModel = viewModel,
-                                            listState = listState,
+                                            listState = searchListState,
                                             openedFrom = searchOpenedFrom,
                                             actionsFor = { file ->
                                                 FileActions(
@@ -625,7 +658,7 @@ fun FilesScreen(
                                                             openFile(file)
                                                         }
                                                     },
-                                                    onLongPress = {},
+                                                    onLongPress = { sheetTarget = file },
                                                     onMore = { sheetTarget = file },
                                                 )
                                             },
@@ -639,12 +672,17 @@ fun FilesScreen(
                                             detail = state.error,
                                             action = "Retry" to { viewModel.refresh() },
                                         )
+                                        filtering && visibleFiles.isEmpty() -> EmptyState(
+                                            icon = Icons.Outlined.SearchOff,
+                                            title = "No matching items",
+                                            detail = if (state.nextToken != null) "Search to include items that have not loaded yet." else null,
+                                            action = "Search files" to { openSearch() },
+                                        )
                                         state.files.isEmpty() && state.uploadsHere.isEmpty() -> when (state.category) {
                                             null -> EmptyState(
-                                                icon = Icons.Outlined.FolderOpen,
                                                 title = "This folder is empty",
                                                 detail = "Upload files or create a folder to get started",
-                                                action = "New" to { addSheetOpen = true },
+                                                action = "Upload files" to { uploadLauncher.launch(arrayOf("*/*")) },
                                             )
                                             Category.TRASH -> EmptyState(icon = Icons.Outlined.Delete, title = "Trash is empty", detail = "Deleted items stay here for 7 days")
                                             Category.RECENT -> EmptyState(icon = Icons.Outlined.History, title = "Nothing recent", detail = "Files you upload or change show up here")
@@ -653,8 +691,8 @@ fun FilesScreen(
                                             Category.AUDIO -> EmptyState(icon = Icons.Outlined.MusicNote, title = "No audio files yet")
                                             Category.DOCUMENTS -> EmptyState(icon = Icons.Outlined.Description, title = "No documents yet")
                                         }
-                                        state.effectiveMode == ViewMode.GRID -> FileGrid(state, viewModel, gridState, ::actionsFor)
-                                        else -> FileList(state, viewModel, listState, ::actionsFor)
+                                        state.effectiveMode == ViewMode.GRID -> FileGrid(listing, viewModel, gridState, ::actionsFor)
+                                        else -> FileList(listing, viewModel, listState, ::actionsFor)
                                     }
                                 }
                             }
@@ -874,7 +912,13 @@ fun FilesScreen(
             isFavorite = CrUri.canonical(file.path) in state.favoritePaths,
             downloadBadge = state.downloadBadgeFor(file),
             onDismiss = { sheetTarget = null },
-            onOpen = { sheetTarget = null; if (file.isFolder) viewModel.navigateTo(file) else openFile(file) },
+            onOpen = {
+                sheetTarget = null
+                if (file.isFolder) {
+                    if (inSearch) closeSearch()
+                    viewModel.navigateTo(file)
+                } else openFile(file)
+            },
             onOpenLocal = {
                 sheetTarget = null
                 openWithSystemApp(file)
@@ -890,18 +934,19 @@ fun FilesScreen(
             },
             onToggleFavorite = { sheetTarget = null; viewModel.toggleFavorite(context, file) },
             onRename = { sheetTarget = null; renameTarget = file },
+            onFolderColor = { color -> sheetTarget = null; viewModel.setFolderColor(file, color) },
             onDelete = { sheetTarget = null; deleteTarget = file },
-            onSelect = { sheetTarget = null; viewModel.toggleSelected(file) },
+            onSelect = if (inSearch) null else ({ sheetTarget = null; viewModel.toggleSelected(file) }),
             onMove = { sheetTarget = null; movePick = listOf(file.path) to false },
             onCopy = { sheetTarget = null; movePick = listOf(file.path) to true },
             onVersions = { sheetTarget = null; versionsTarget = file },
             onExtract = { sheetTarget = null; extractTarget = file },
             onCompress = { sheetTarget = null; compressPaths = listOf(file.path) },
             onDetails = { sheetTarget = null; detailsTarget = file },
-            inTrash = state.inTrash,
+            inTrash = state.inTrash && !inSearch,
             onRestore = { sheetTarget = null; viewModel.restore(listOf(file.path)) },
             onDeleteForever = { sheetTarget = null; deleteForeverTarget = listOf(file.path) },
-            onShowInFolder = if (!state.inTrash && (state.virtual || inSearch)) ({
+            onShowInFolder = if (inSearch || (state.virtual && !state.inTrash)) ({
                 sheetTarget = null
                 if (inSearch) closeSearch()
                 viewModel.navigateTo(FileObject(type = 1, path = CrUri.parent(file.path)))

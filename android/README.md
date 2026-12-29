@@ -73,24 +73,21 @@ present"); building works on 24, running tests needs 17 or 21.
   skipped via mtime/size signatures, Wi-Fi-only option
 - Quick Settings tile toggling camera backup, with active/inactive state
 
-## UX (feat/android-ux)
+## Explorer
 
-Goal: feel like the system Files app.
-
-- Home page like the Files app: search field, Recent strip (newest files
-  anywhere in the drive), Images / Videos / Audio / Documents tiles (each a
-  server-side `?category=` search listed newest first with the file's
-  folder in the subtitle), My files, Offline files
-- Material You dynamic colour; folder name as title with parent path
-  below; search, list/grid toggle and an overflow menu (sort, select,
-  refresh, offline files, settings) instead of a row of icons
-- Rows without dividers, rounded thumbnail tiles with per-type icons and
-  tints, `size • date` subtitles; grid view with adaptive tiles
+- Tap the drive name to switch servers. Use the category tabs to browse
+  Recent, Images, Videos, Audio, Documents or Trash on the active drive.
+- Filter list narrows the loaded items in place. Plain letters also match
+  accented filenames. Tap Search or the keyboard search key to use the
+  same text for a server search. Back returns to the filtered list.
+- The grid groups folders above files. The list and grid use Cloudreve web
+  file icons, custom folder colors and shared status from the server.
+  Open a folder menu to choose a color or reset it across clients.
 - Sort by name / size / date (tap again to flip), persisted, sent to the
   server as `order_by`; folders always first
-- Long-press selection (haptic) with select-all, move, copy and batch
-  delete; per-file actions in a bottom sheet headed by the file's
-  thumbnail and details; Move to / Copy to open a full-screen folder picker
+- Long-press an item to select it. Select all applies to visible matches.
+  Move, copy, compress and delete are in the bottom toolbar. Open the file
+  menu for shortcuts to open, share, download and rename.
 - Upload name clashes are resolved before queuing: Replace (new version),
   Keep both (` (1)` suffix) or Skip
 - Delete offers Undo (restores from the trash); Offline files is a full
@@ -101,7 +98,7 @@ Goal: feel like the system Files app.
 - Folder listings cached per path and shown instantly on re-entry while a
   fresh listing loads behind a thin bar
 - Folder and category top bars show the item count ("5 items", "50+ items"
-  while more pages remain); selection reads "3 of 24 selected"
+  while more pages remain). Selection shows the count and total.
 - Photo backup card on the home page and in Settings: safely uploaded /
   total on the device, waiting, missing on the server, failed, last run,
   with Back up now and Retry / Re-upload

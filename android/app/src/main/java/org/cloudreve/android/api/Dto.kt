@@ -101,6 +101,7 @@ data class FileObject(
 
     companion object {
         const val METADATA_THUMB_DISABLED = "thumb:disabled"
+        const val METADATA_ICON_COLOR = "customize:icon_color"
         const val METADATA_RESTORE_URI = "sys:restore_uri"
     }
 }
@@ -156,6 +157,12 @@ data class CreateFileRequest(
     val type: String,
     @SerialName("err_on_conflict") val errOnConflict: Boolean = false,
 )
+
+@Serializable
+data class MetadataPatch(val key: String, val value: String, val remove: Boolean)
+
+@Serializable
+data class PatchMetadataRequest(val uris: List<String>, val patches: List<MetadataPatch>)
 
 @Serializable
 data class RenameFileRequest(
