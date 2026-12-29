@@ -59,6 +59,18 @@ it("preserves the account failure while exercising real SDK session cleanup", as
           return { data: { selected: "primary", profiles: { primary: {} } } };
         }
 
+        if (path === "profile endpoints") {
+          return {
+            data: {
+              profile: "primary",
+              endpoint: "http://localhost:43111",
+              alternateEndpoints: [],
+              routingMode: "auto",
+              pinnedInstanceId: null,
+            },
+          };
+        }
+
         if (path === "profile add") {
           throw original;
         }

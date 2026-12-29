@@ -132,6 +132,17 @@ export async function account(c) {
 
   assert(primary && initial.profiles[primary]);
 
+  const endpoints = await call("profile endpoints", [primary]);
+
+  assert.equal(new URL(endpoints.endpoint).origin, new URL(c.fixture.endpoint).origin);
+  assert.deepEqual(endpoints.alternateEndpoints, []);
+  assert.equal(endpoints.routingMode, "auto");
+
+  prove(
+    "profile endpoints",
+    "Primary profile reports its exact endpoint and default auto routing without mutation",
+  );
+
   const suffix = randomUUID().slice(0, 8);
   const profile = "account-" + suffix;
   const browserProfile = "browser-" + suffix;
