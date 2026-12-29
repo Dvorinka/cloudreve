@@ -1,8 +1,10 @@
 package org.cloudreve.android.data
 
+import android.os.SystemClock
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody
 import org.cloudreve.android.api.ApiClient
+import org.cloudreve.android.network.sameOrigin
 import org.cloudreve.android.api.CapacityResponse
 import org.cloudreve.android.api.CreateFileRequest
 import org.cloudreve.android.api.CreateUploadSessionRequest
@@ -100,17 +102,9 @@ class FileRepository(private val api: ApiClient) {
      * CDN or a LAN-only name the client can legitimately reach.
      */
     private suspend fun reachableUrl(url: String): String {
-        val parsed = runCatching { java.net.URI(url) }.getOrNull() ?: return url
-        val loopback = parsed.host == null ||
-            parsed.host.equals("localhost", true) ||
-            parsed.host.startsWith("127.") ||
-            parsed.host == "::1" || parsed.host == "0.0.0.0"
-        if (!loopback) return url
-        val base = runCatching { java.net.URI(api.serverBase()) }.getOrNull() ?: return url
-        return java.net.URI(
-            base.scheme, parsed.userInfo, base.host, base.port,
-            parsed.path, parsed.query, parsed.fragment,
-        ).toString()
+        val primary = api.primaryUrlNow()
+        val active = api.activeBaseUrlNow()
+        return rewriteReachableUrl(url, primaryUrl = primary, activeUrl = active)
     }
 
     suspend fun download(url: String) = api.service().download(url)
@@ -121,17 +115,18 @@ class FileRepository(private val api: ApiClient) {
      * Cooperative with coroutine cancellation between buffers.
      */
     suspend fun downloadToFile(url: String, dest: File, onProgress: (Long, Long) -> Unit = { _, _ -> }) {
+        val started = SystemClock.elapsedRealtime()
         val resp = api.service().download(url)
         if (!resp.isSuccessful) throw ApiException(resp.code(), "Download failed: HTTP ${resp.code()}")
         val body = resp.body() ?: throw ApiException(-1, "Empty download")
         val total = body.contentLength()
         dest.parentFile?.mkdirs()
         val part = File(dest.path + ".part")
+        var copied = 0L
         try {
             body.byteStream().use { input ->
                 java.io.FileOutputStream(part).use { out ->
                     val buffer = ByteArray(256 * 1024)
-                    var copied = 0L
                     while (true) {
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         val n = input.read(buffer)
@@ -143,6 +138,7 @@ class FileRepository(private val api: ApiClient) {
                 }
             }
             if (!part.renameTo(dest)) throw ApiException(-1, "Could not save ${dest.name}")
+            api.recordTransfer(url, copied, SystemClock.elapsedRealtime() - started)
         } finally {
             part.delete()
         }
@@ -150,21 +146,25 @@ class FileRepository(private val api: ApiClient) {
 
     /** Resolves a thumbnail URL for the file, or null when none exists. */
     suspend fun thumbUrl(uri: String): String? =
-        runCatching { api.service().thumb(uri).unwrap().url }.getOrNull()
+        runCatching { api.service().thumb(uri).unwrap().url }
+            .getOrNull()
+            ?.let { reachableUrl(it) }
 
     /**
      * Creates a share link. [expireSeconds] 0 = never; [password] empty = public.
-     * Mirrors the web app's link format: the password rides along as a path
-     * segment so the recipient does not have to type it.
+     * Always emits the public primary URL so LAN-connected devices never share
+     * unreachable private IP links.
      */
     suspend fun createShare(uri: String, password: String = "", expireSeconds: Int = 0, downloads: Int = 0): String {
         val link = api.service().createShare(
             ShareCreateRequest(uri = uri, password = password, expire = expireSeconds, downloads = downloads, isPrivate = password.isNotEmpty())
         ).unwrap()
-        // PUT /share answers with the complete URL (`…/s/<id>[/<password>]`); older
-        // builds of this client assumed a bare id and produced a doubled URL.
-        if (link.startsWith("http")) return link
-        val base = api.serverBase().trimEnd('/')
+        val primary = api.primaryUrlNow().trimEnd('/')
+        val active = api.activeBaseUrlNow().trimEnd('/')
+        if (link.startsWith("http")) {
+            return rewriteShareUrlToPrimary(link, primaryUrl = primary, activeUrl = active)
+        }
+        val base = primary.ifEmpty { active }
         return if (password.isEmpty()) "$base/s/$link" else "$base/s/$link/$password"
     }
 
@@ -308,6 +308,8 @@ class FileRepository(private val api: ApiClient) {
         val totalChunks = ((localFile.length() + chunkSize - 1) / chunkSize).toInt().coerceAtLeast(1)
         val svc = api.service()
         var sent = 0L
+        val uploadStarted = SystemClock.elapsedRealtime()
+        var lastTarget = ""
         localFile.inputStream().buffered().use { input ->
             val buffer = ByteArray(chunkSize.coerceAtMost(64L * 1024 * 1024).toInt())
             for (index in 0 until totalChunks) {
@@ -319,6 +321,7 @@ class FileRepository(private val api: ApiClient) {
                     if (index >= urls!!.size) break
                     resolveUrl(urls[index])
                 }
+                lastTarget = target
                 val chunkStart = sent
                 val body = ProgressRequestBody(buffer, read, mime.toMediaTypeOrNull()) { written ->
                     onProgress(chunkStart + written, localFile.length())
@@ -345,6 +348,9 @@ class FileRepository(private val api: ApiClient) {
                 throw ApiException(resp.code(), "Upload completion failed: HTTP ${resp.code()}")
             }
             resp.body()?.close()
+        }
+        if (lastTarget.isNotEmpty()) {
+            api.recordTransfer(lastTarget, sent, SystemClock.elapsedRealtime() - uploadStarted)
         }
         return session
     }
@@ -389,12 +395,68 @@ class FileRepository(private val api: ApiClient) {
     }
 
     private suspend fun resolveUrl(url: String): String {
-        if (url.startsWith("http")) return url
+        if (url.startsWith("http")) return reachableUrl(url)
         return session_serverBase() + url
     }
 
     private suspend fun session_serverBase(): String {
-        val base = api.serverBase()
+        val base = api.activeBaseUrlNow()
         return if (base.endsWith('/')) base.dropLast(1) else base
+    }
+
+    companion object {
+        /**
+         * Rewrites loopback URLs and internal-proxy Cloudreve content/thumbnail
+         * URLs onto the verified [activeUrl]. External hosts (S3, OneDrive, OSS,
+         * CDNs) are always returned untouched.
+         */
+        fun rewriteReachableUrl(url: String, primaryUrl: String, activeUrl: String): String {
+            val parsed = runCatching { java.net.URI(url) }.getOrNull() ?: return url
+            val base = runCatching { java.net.URI(activeUrl.ifBlank { primaryUrl }) }.getOrNull() ?: return url
+            val host = parsed.host
+            val isLoopback = host == null ||
+                host.equals("localhost", true) ||
+                host.startsWith("127.") ||
+                host == "::1" ||
+                host == "0.0.0.0"
+            if (isLoopback) {
+                return java.net.URI(
+                    base.scheme, parsed.userInfo, base.host, base.port,
+                    parsed.path, parsed.query, parsed.fragment,
+                ).toString()
+            }
+            val path = parsed.path.orEmpty()
+            val isInternalProxy = path.startsWith("/api/v4/file/content") || path.startsWith("/api/v4/file/thumb")
+            if (
+                isInternalProxy &&
+                primaryUrl.isNotBlank() &&
+                activeUrl.isNotBlank() &&
+                !sameOrigin(primaryUrl, activeUrl) &&
+                sameOrigin(url, primaryUrl)
+            ) {
+                return java.net.URI(
+                    base.scheme, parsed.userInfo, base.host, base.port,
+                    parsed.path, parsed.query, parsed.fragment,
+                ).toString()
+            }
+            return url
+        }
+
+        /**
+         * Ensures share links emitted while connected over a LAN endpoint always
+         * point at the public [primaryUrl].
+         */
+        fun rewriteShareUrlToPrimary(link: String, primaryUrl: String, activeUrl: String): String {
+            if (primaryUrl.isBlank() || activeUrl.isBlank() || sameOrigin(primaryUrl, activeUrl)) {
+                return link
+            }
+            if (!sameOrigin(link, activeUrl)) return link
+            val parsed = runCatching { java.net.URI(link) }.getOrNull() ?: return link
+            val primary = runCatching { java.net.URI(primaryUrl) }.getOrNull() ?: return link
+            return java.net.URI(
+                primary.scheme, parsed.userInfo, primary.host, primary.port,
+                parsed.path, parsed.query, parsed.fragment,
+            ).toString()
+        }
     }
 }

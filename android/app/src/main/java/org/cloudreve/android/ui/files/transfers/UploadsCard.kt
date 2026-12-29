@@ -8,8 +8,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -18,9 +17,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.cloudreve.android.ui.files.formatSize
+import org.cloudreve.android.ui.theme.CloudreveCard
 import org.cloudreve.android.work.UploadStatus
 import java.util.UUID
 
@@ -30,13 +31,16 @@ import java.util.UUID
  */
 @Composable
 fun UploadsCard(uploads: List<UploadStatus>, onCancel: (UUID) -> Unit) {
-    Card(
+    CloudreveCard(
+        shape = RoundedCornerShape(14.dp),
+        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
-        uploads.forEach { u -> UploadRow(u, onCancel) }
+        Column {
+            uploads.forEach { u -> UploadRow(u, onCancel) }
+        }
     }
 }
 
@@ -86,13 +90,15 @@ private fun UploadRow(u: UploadStatus, onCancel: (UUID) -> Unit) {
                     progress = { fraction },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 8.dp),
+                        .padding(top = 8.dp)
+                        .clip(RoundedCornerShape(999.dp)),
                 )
             } else {
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 8.dp),
+                        .padding(top = 8.dp)
+                        .clip(RoundedCornerShape(999.dp)),
                 )
             }
         }

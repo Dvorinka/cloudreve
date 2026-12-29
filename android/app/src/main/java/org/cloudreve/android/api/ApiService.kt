@@ -52,6 +52,9 @@ interface ApiService {
     @GET("api/v4/user/capacity")
     suspend fun capacity(): Response<ApiResponse<CapacityResponse>>
 
+    @GET("api/v4/site/config/basic")
+    suspend fun basicSiteConfig(): Response<ApiResponse<BasicSiteConfig>>
+
     @GET("api/v4/site/config/login")
     suspend fun siteConfig(): Response<ApiResponse<SiteConfig>>
 

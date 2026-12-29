@@ -146,7 +146,10 @@ fun SearchResults(
                         thumbUrl = rememberThumbUrl(viewModel, file),
                         selecting = false,
                         selected = false,
-                        subtitle = "${subtitleFor(file.size, file.updatedAt, file.isFolder)} • ${CrUri.parentDisplayName(file.path)}",
+                        downloading = state.isDownloading(file.path),
+                        downloadProgress = state.downloadProgressFor(file.path),
+                        downloadBadge = state.downloadBadgeFor(file),
+                        subtitle = "${subtitleFor(file.size, file.updatedAt, file.isFolder)} - ${CrUri.parentDisplayName(file.path)}",
                         actions = actionsFor(file),
                     )
                 }

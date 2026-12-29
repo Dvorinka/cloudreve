@@ -19,16 +19,17 @@ import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.cloudreve.android.data.BackupStats
 import org.cloudreve.android.ui.files.formatDate
+import org.cloudreve.android.ui.theme.CloudreveCard
 import org.cloudreve.android.util.CrUri
 import org.cloudreve.android.work.BackgroundSync
 import java.time.Instant
@@ -51,10 +52,9 @@ fun PhotoBackupCard(
     onOpenFolder: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
+    CloudreveCard(
         onClick = onOpenFolder,
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(16.dp),
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 8.dp)) {
@@ -82,7 +82,8 @@ fun PhotoBackupCard(
                 progress = { live?.fraction ?: stats.fraction },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 14.dp, end = 8.dp),
+                    .padding(top = 14.dp, end = 8.dp)
+                    .clip(RoundedCornerShape(999.dp)),
             )
 
             Text(

@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="downloads" path="downloads/" />
+    <files-path name="downloads_files" path="downloads/" />
     <files-path name="offline" path="offline/" />
+    <external-files-path name="ext_downloads" path="Download/" />
 </paths>

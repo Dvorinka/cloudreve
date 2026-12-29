@@ -2,48 +2,59 @@ package org.cloudreve.android.ui.files
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.SyncProblem
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.platform.LocalContext
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import org.cloudreve.android.api.FileObject
+import org.cloudreve.android.data.DownloadBadgeState
+import org.cloudreve.android.ui.theme.CloudrevePalette
 
-/** Gestures a row or tile responds to. [onMore] is null for rows without a menu (search hits). */
 data class FileActions(
     val onOpen: () -> Unit,
     val onLongPress: () -> Unit,
@@ -52,8 +63,6 @@ data class FileActions(
 
 @Composable
 fun rememberThumbUrl(viewModel: FilesViewModel, file: FileObject): String? {
-    // Signed URLs expire; re-key on a coarse time bucket so any recomposition
-    // past the TTL refetches instead of sticking for the VM's lifetime.
     val bucket = System.currentTimeMillis() / THUMB_TTL_MS
     val url by produceState<String?>(initialValue = null, file.id, bucket) {
         value = viewModel.thumbUrl(file)
@@ -61,57 +70,154 @@ fun rememberThumbUrl(viewModel: FilesViewModel, file: FileObject): String? {
     return url
 }
 
-/**
- * Thumbnail when the server has one, otherwise the file-kind icon on a soft
- * tinted tile. Same shape in both cases so list rows stay aligned.
- */
+@Composable
+fun badgeColorFor(badge: DownloadBadgeState): Color = when (badge) {
+    DownloadBadgeState.DOWNLOADED -> CloudrevePalette.success()
+    DownloadBadgeState.OFFLINE -> MaterialTheme.colorScheme.primary
+    DownloadBadgeState.STALE -> CloudrevePalette.warning()
+    DownloadBadgeState.NONE -> Color.Transparent
+}
+
+fun badgeLabelFor(badge: DownloadBadgeState): String = when (badge) {
+    DownloadBadgeState.DOWNLOADED -> "Downloaded"
+    DownloadBadgeState.OFFLINE -> "Offline"
+    DownloadBadgeState.STALE -> "Update"
+    DownloadBadgeState.NONE -> ""
+}
+
+@Composable
+fun DownloadStatePill(badge: DownloadBadgeState, modifier: Modifier = Modifier) {
+    if (badge == DownloadBadgeState.NONE) return
+    val tint = badgeColorFor(badge)
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = tint.copy(alpha = 0.14f),
+        border = BorderStroke(0.5.dp, tint.copy(alpha = 0.35f)),
+        modifier = modifier,
+    ) {
+        Row(
+            Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Icon(
+                imageVector = when (badge) {
+                    DownloadBadgeState.OFFLINE -> Icons.Default.OfflinePin
+                    DownloadBadgeState.STALE -> Icons.Default.SyncProblem
+                    else -> Icons.Default.Check
+                },
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(11.dp),
+            )
+            Text(
+                badgeLabelFor(badge),
+                style = MaterialTheme.typography.labelSmall,
+                color = tint,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
 @Composable
 fun FileThumb(
     file: FileObject,
     thumbUrl: String?,
-    /** Fixed square size, or null to fill the parent (icon then sized by [iconSize]). */
     size: Dp?,
     modifier: Modifier = Modifier,
     corner: Dp = 12.dp,
     iconSize: Dp = (size ?: 48.dp) / 2,
-    /** Show a progress ring over the tile (determinate when a fraction is known). */
     downloading: Boolean = false,
     downloadProgress: Float? = null,
+    downloadBadge: DownloadBadgeState = DownloadBadgeState.NONE,
+    sourceAccent: Color? = null,
 ) {
     val kind = FileKind.of(file)
     val shape = RoundedCornerShape(corner)
+    val badgeTint = badgeColorFor(downloadBadge)
+
     Box(
-        modifier
-            .then(if (size != null) Modifier.size(size) else Modifier)
-            .clip(shape)
-            .background(kind.tint.copy(alpha = 0.18f)),
-        contentAlignment = Alignment.Center,
+        modifier = modifier.then(if (size != null) Modifier.size(size) else Modifier),
     ) {
-        if (thumbUrl != null) {
-            SubcomposeAsyncImage(
-                model = ImageRequest.Builder(LocalContext.current).data(thumbUrl).crossfade(180).build(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-                loading = { KindIcon(kind, iconSize) },
-                error = { KindIcon(kind, iconSize) },
-            )
-        } else {
-            KindIcon(kind, iconSize)
+        Box(
+            Modifier
+                .fillMaxSize()
+                .clip(shape)
+                .background(kind.tint.copy(alpha = 0.15f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (thumbUrl != null) {
+                SubcomposeAsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current)
+                        .data(thumbUrl)
+                        .crossfade(180)
+                        .build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    loading = { KindIcon(kind, iconSize) },
+                    error = { KindIcon(kind, iconSize) },
+                )
+            } else {
+                KindIcon(kind, iconSize)
+            }
+            if (downloading) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.5f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val ring = Modifier.size(iconSize * 1.15f)
+                    if (downloadProgress != null) {
+                        CircularProgressIndicator(
+                            progress = { downloadProgress },
+                            modifier = ring,
+                            strokeWidth = 3.dp,
+                            color = Color.White,
+                        )
+                    } else {
+                        CircularProgressIndicator(
+                            modifier = ring,
+                            strokeWidth = 3.dp,
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
         }
-        if (downloading) {
+        if (sourceAccent != null) {
             Box(
                 Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f)),
+                    .align(Alignment.TopStart)
+                    .padding(3.dp)
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(sourceAccent)
+                    .border(1.5.dp, MaterialTheme.colorScheme.surfaceContainer, CircleShape),
+            )
+        }
+        if (downloadBadge != DownloadBadgeState.NONE && !downloading) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(badgeTint)
+                    .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                val ring = Modifier.size(iconSize * 1.2f)
-                if (downloadProgress != null) {
-                    CircularProgressIndicator(progress = { downloadProgress }, modifier = ring, strokeWidth = 3.dp, color = Color.White)
-                } else {
-                    CircularProgressIndicator(modifier = ring, strokeWidth = 3.dp, color = Color.White)
-                }
+                Icon(
+                    imageVector = when (downloadBadge) {
+                        DownloadBadgeState.OFFLINE -> Icons.Default.OfflinePin
+                        DownloadBadgeState.STALE -> Icons.Default.SyncProblem
+                        else -> Icons.Default.Check
+                    },
+                    contentDescription = badgeLabelFor(downloadBadge),
+                    tint = Color.White,
+                    modifier = Modifier.size(11.dp),
+                )
             }
         }
     }
@@ -132,43 +238,87 @@ fun FileListItem(
     actions: FileActions,
     downloading: Boolean = false,
     downloadProgress: Float? = null,
+    downloadBadge: DownloadBadgeState = DownloadBadgeState.NONE,
+    sourceAccent: Color? = null,
     subtitle: String = subtitleFor(file.size, file.updatedAt, file.isFolder),
 ) {
-    val shape = RoundedCornerShape(12.dp)
-    val background by animateColorAsState(
-        if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-        animationSpec = tween(160), label = "rowBg",
-    )
+    val shape = RoundedCornerShape(14.dp)
+    val badgeTint = badgeColorFor(downloadBadge)
+    val highlighted = downloadBadge != DownloadBadgeState.NONE && !selected
+    val targetBg = when {
+        selected -> MaterialTheme.colorScheme.secondaryContainer
+        highlighted -> badgeTint.copy(alpha = 0.06f)
+        else -> Color.Transparent
+    }
+    val background by animateColorAsState(targetBg, animationSpec = tween(160), label = "rowBg")
+    val borderMod = when {
+        selected -> Modifier.border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), shape)
+        highlighted -> Modifier.border(1.dp, badgeTint.copy(alpha = 0.24f), shape)
+        else -> Modifier
+    }
+
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .padding(horizontal = 12.dp, vertical = 2.dp)
             .clip(shape)
             .background(background)
+            .then(borderMod)
             .combinedClickable(onClick = actions.onOpen, onLongClick = actions.onLongPress)
-            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            .padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        FileThumb(file, thumbUrl, size = 48.dp, downloading = downloading, downloadProgress = downloadProgress)
+        FileThumb(
+            file = file,
+            thumbUrl = thumbUrl,
+            size = 48.dp,
+            downloading = downloading,
+            downloadProgress = downloadProgress,
+            downloadBadge = downloadBadge,
+            sourceAccent = sourceAccent,
+        )
         Column(
             Modifier
                 .weight(1f)
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 14.dp),
         ) {
             Text(
                 file.name,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
+                ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (subtitle.isNotEmpty()) {
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 2.dp),
+            ) {
+                if (downloading) {
+                    val pct = downloadProgress?.let { " ${(it * 100).toInt()}%" }.orEmpty()
+                    Text(
+                        "Downloading$pct",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                } else {
+                    if (subtitle.isNotEmpty()) {
+                        Text(
+                            subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    if (downloadBadge != DownloadBadgeState.NONE) {
+                        if (subtitle.isNotEmpty()) Spacer(Modifier.width(6.dp))
+                        DownloadStatePill(downloadBadge)
+                    }
+                }
             }
         }
         if (selecting) {
@@ -189,24 +339,44 @@ fun FileGridItem(
     actions: FileActions,
     downloading: Boolean = false,
     downloadProgress: Float? = null,
-    /** Photo-gallery look: edge-to-edge thumbnail, no caption, play badge on videos. */
+    downloadBadge: DownloadBadgeState = DownloadBadgeState.NONE,
+    sourceAccent: Color? = null,
     gallery: Boolean = false,
 ) {
-    val shape = RoundedCornerShape(if (gallery) 6.dp else 16.dp)
-    val background = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
+    val shape = RoundedCornerShape(if (gallery) 6.dp else 14.dp)
+    val badgeTint = badgeColorFor(downloadBadge)
+    val highlighted = downloadBadge != DownloadBadgeState.NONE && !selected
+    val background = when {
+        selected -> MaterialTheme.colorScheme.secondaryContainer
+        highlighted && !gallery -> badgeTint.copy(alpha = 0.06f)
+        else -> Color.Transparent
+    }
+    val borderMod = when {
+        selected -> Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), shape)
+        highlighted && !gallery -> Modifier.border(1.dp, badgeTint.copy(alpha = 0.28f), shape)
+        else -> Modifier
+    }
     Column(
         Modifier
             .clip(shape)
             .background(background)
-            // Gallery tiles render no text; give TalkBack the file name.
+            .then(borderMod)
             .then(if (gallery) Modifier.semantics { contentDescription = file.name } else Modifier)
             .combinedClickable(onClick = actions.onOpen, onLongClick = actions.onLongPress)
             .padding(if (gallery) 0.dp else 6.dp),
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
             FileThumb(
-                file, thumbUrl, size = null, modifier = Modifier.fillMaxSize(), corner = if (gallery) 6.dp else 12.dp, iconSize = 44.dp,
-                downloading = downloading, downloadProgress = downloadProgress,
+                file = file,
+                thumbUrl = thumbUrl,
+                size = null,
+                modifier = Modifier.fillMaxSize(),
+                corner = if (gallery) 6.dp else 10.dp,
+                iconSize = 40.dp,
+                downloading = downloading,
+                downloadProgress = downloadProgress,
+                downloadBadge = downloadBadge,
+                sourceAccent = sourceAccent,
             )
             if (FileKind.of(file) == FileKind.VIDEO) {
                 Icon(
@@ -219,7 +389,6 @@ fun FileGridItem(
                         .size(if (gallery) 36.dp else 22.dp),
                 )
             }
-            // Menu and selection mark sit on the tile so the caption keeps its full width.
             if (selecting) {
                 SelectionMark(selected, file.name, Modifier.align(Alignment.TopEnd).padding(6.dp))
             } else if (!gallery) {
@@ -228,7 +397,7 @@ fun FileGridItem(
                         .align(Alignment.TopEnd)
                         .padding(4.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.75f)),
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.80f)),
                 ) {
                     FileMenuButton(actions, compact = true, label = "More options for ${file.name}")
                 }
@@ -242,14 +411,31 @@ fun FileGridItem(
                 overflow = TextOverflow.Ellipsis,
             )
             val subtitle = subtitleFor(file.size, file.updatedAt, file.isFolder)
-            if (subtitle.isNotEmpty()) {
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (subtitle.isNotEmpty() || downloadBadge != DownloadBadgeState.NONE) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(top = 2.dp),
+                ) {
+                    if (subtitle.isNotEmpty()) {
+                        Text(
+                            subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    if (downloadBadge != DownloadBadgeState.NONE) {
+                        Text(
+                            badgeLabelFor(downloadBadge),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = badgeTint,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
     }
@@ -277,7 +463,7 @@ private fun SelectionMark(selected: Boolean, fileName: String, modifier: Modifie
 @Composable
 private fun FileMenuButton(actions: FileActions, compact: Boolean = false, label: String = "More") {
     val onMore = actions.onMore ?: return
-    IconButton(onClick = onMore, modifier = if (compact) Modifier.size(36.dp) else Modifier) {
+    IconButton(onClick = onMore, modifier = if (compact) Modifier.size(34.dp) else Modifier) {
         Icon(Icons.Default.MoreVert, contentDescription = label, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.cloudreve.android.api.FileObject
+import org.cloudreve.android.data.DownloadBadgeState
 
 /**
  * Per-file actions as a bottom sheet (the Files app pattern): the file's
@@ -51,10 +52,13 @@ fun FileActionSheet(
     file: FileObject,
     thumbUrl: String?,
     isFavorite: Boolean,
+    downloadBadge: DownloadBadgeState = DownloadBadgeState.NONE,
     onDismiss: () -> Unit,
     onOpen: () -> Unit,
+    onOpenLocal: (() -> Unit)? = null,
     onShare: () -> Unit,
     onDownload: () -> Unit,
+    onRedownload: (() -> Unit)? = null,
     onToggleFavorite: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
@@ -62,13 +66,11 @@ fun FileActionSheet(
     onMove: () -> Unit,
     onCopy: () -> Unit,
     onDetails: () -> Unit,
-    /** Shown when the sheet was opened outside the file's own folder (home, categories, search). */
     onShowInFolder: (() -> Unit)? = null,
     inTrash: Boolean = false,
     onRestore: () -> Unit = {},
     onDeleteForever: () -> Unit = {},
 ) {
-    // Every action should be reachable without a second drag, so skip the half-open state.
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -79,8 +81,8 @@ fun FileActionSheet(
                 .padding(horizontal = 20.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FileThumb(file, thumbUrl, size = 56.dp)
-            Column(Modifier.padding(start = 16.dp)) {
+            FileThumb(file, thumbUrl, size = 56.dp, downloadBadge = downloadBadge)
+            Column(Modifier.padding(start = 16.dp).weight(1f)) {
                 Text(
                     file.name,
                     style = MaterialTheme.typography.titleMedium,
@@ -92,6 +94,9 @@ fun FileActionSheet(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (downloadBadge != DownloadBadgeState.NONE) {
+                    DownloadStatePill(downloadBadge, modifier = Modifier.padding(top = 4.dp))
+                }
             }
         }
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
@@ -103,10 +108,18 @@ fun FileActionSheet(
             return@ModalBottomSheet
         }
 
+        val hasFreshLocal = downloadBadge == DownloadBadgeState.DOWNLOADED || downloadBadge == DownloadBadgeState.OFFLINE
         SheetAction(Icons.AutoMirrored.Filled.OpenInNew, if (file.isFolder) "Open folder" else "Open", onOpen)
+        if (hasFreshLocal && onOpenLocal != null) {
+            SheetAction(Icons.Default.OfflinePin, "Open downloaded copy", onOpenLocal)
+        }
         onShowInFolder?.let { SheetAction(Icons.Default.FolderOpen, "Show in folder", it) }
         SheetAction(Icons.Default.Link, "Share link", onShare)
-        SheetAction(Icons.Default.Download, if (file.isFolder) "Download as ZIP" else "Download", onDownload)
+        if (hasFreshLocal && !file.isFolder && onRedownload != null) {
+            SheetAction(Icons.Default.Download, "Download again", onRedownload)
+        } else {
+            SheetAction(Icons.Default.Download, if (file.isFolder) "Download as ZIP" else "Download", onDownload)
+        }
         if (!file.isFolder) {
             SheetAction(
                 if (isFavorite) Icons.Default.OfflinePin else Icons.Outlined.OfflinePin,

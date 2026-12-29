@@ -10,67 +10,110 @@ import org.cloudreve.android.api.ApiClient
 import org.cloudreve.android.api.LoginResponse
 import org.cloudreve.android.api.OtpLoginRequest
 import org.cloudreve.android.api.PasswordLoginRequest
+import org.cloudreve.android.data.AccountStore
+import org.cloudreve.android.data.DriveAccount
+import org.cloudreve.android.data.RoutingMode
 import org.cloudreve.android.data.SessionManager
-import org.cloudreve.android.data.normalizeServerUrl
+import org.cloudreve.android.data.hostLabel
+import org.cloudreve.android.data.normalizeEndpointUrl
+import org.cloudreve.android.data.sanitizeAlternateUrls
+import org.cloudreve.android.network.EndpointRouter
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 
 data class LoginUiState(
     val serverUrl: String = "",
+    val alternateUrl: String = "",
+    val label: String = "",
+    val accentColor: Long = AccountStore.DRIVE_ACCENTS.first(),
     val email: String = "",
     val password: String = "",
     val loading: Boolean = false,
     val error: String? = null,
     val loggedIn: Boolean = false,
-    /** Non-null once the server has accepted the password and is waiting for a TOTP code. */
     val twoFactorSessionId: String? = null,
     val otp: String = "",
+    val addAccountMode: Boolean = false,
 )
 
 class LoginViewModel(
     private val session: SessionManager,
     private val api: ApiClient,
+    private val accountStore: AccountStore = session.accountStore,
+    private val endpointRouter: EndpointRouter? = null,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(LoginUiState())
     val state: StateFlow<LoginUiState> = _state
 
-    fun onServerUrlChange(v: String) = _state.value.let { _state.value = it.copy(serverUrl = v, error = null) }
-    fun onEmailChange(v: String) = _state.value.let { _state.value = it.copy(email = v, error = null) }
-    fun onPasswordChange(v: String) = _state.value.let { _state.value = it.copy(password = v, error = null) }
-    fun onOtpChange(v: String) = _state.value.let { _state.value = it.copy(otp = v.filter(Char::isDigit).take(6), error = null) }
+    fun configureAddAccountMode(enabled: Boolean) {
+        if (_state.value.addAccountMode == enabled) return
+        val nextAccent = if (enabled) {
+            AccountStore.DRIVE_ACCENTS[1]
+        } else {
+            AccountStore.DRIVE_ACCENTS.first()
+        }
+        _state.value = _state.value.copy(addAccountMode = enabled, accentColor = nextAccent)
+    }
 
-    /** Abandon the pending 2FA challenge and return to the password form. */
-    fun cancelTwoFactor() = _state.value.let { _state.value = it.copy(twoFactorSessionId = null, otp = "", error = null) }
+    fun onServerUrlChange(v: String) {
+        _state.value = _state.value.copy(serverUrl = v, error = null)
+    }
 
+    fun onAlternateUrlChange(v: String) {
+        _state.value = _state.value.copy(alternateUrl = v, error = null)
+    }
+
+    fun onLabelChange(v: String) {
+        _state.value = _state.value.copy(label = v, error = null)
+    }
+
+    fun onAccentColorChange(color: Long) {
+        _state.value = _state.value.copy(accentColor = color)
+    }
+
+    fun onEmailChange(v: String) {
+        _state.value = _state.value.copy(email = v, error = null)
+    }
+
+    fun onPasswordChange(v: String) {
+        _state.value = _state.value.copy(password = v, error = null)
+    }
+
+    fun onOtpChange(v: String) {
+        _state.value = _state.value.copy(otp = v.filter(Char::isDigit).take(6), error = null)
+    }
+
+    fun cancelTwoFactor() {
+        _state.value = _state.value.copy(twoFactorSessionId = null, otp = "", error = null)
+    }
 
     fun login() {
-        val s0 = _state.value
-        if (s0.serverUrl.isBlank() || s0.email.isBlank() || s0.password.isBlank()) {
-            _state.value = s0.copy(error = "Fill in server, email and password")
+        val s = _state.value
+        if (s.serverUrl.isBlank() || s.email.isBlank() || s.password.isBlank()) {
+            _state.value = s.copy(error = "Fill in server, email and password")
             return
         }
-        val s = s0
         _state.value = s.copy(loading = true, error = null)
-        val serverUrl = normalizeServerUrl(s.serverUrl)
+        val serverUrl = normalizeEndpointUrl(s.serverUrl)
         viewModelScope.launch {
             try {
-                session.saveServerUrl(serverUrl)
-                val resp = api.service().login(PasswordLoginRequest(s.email, s.password))
+                val resp = ApiClient.bareService(serverUrl).login(PasswordLoginRequest(s.email, s.password))
                 val body = resp.body()
                 if (!resp.isSuccessful || body == null || body.data == null) {
                     throw Exception(body?.msg ?: "Login failed (HTTP ${resp.code()})")
                 }
                 when (body.code) {
-                    // Password accepted; the server wants a TOTP code before issuing tokens.
-                    // `data` is the 2FA session id, valid for ten minutes.
                     CODE_NOT_FULLY_SUCCESS -> {
                         val sessionId = (body.data as? JsonPrimitive)?.content
                             ?: throw Exception("Server requested 2FA without a session id")
                         _state.value = _state.value.copy(loading = false, twoFactorSessionId = sessionId, otp = "")
                     }
-                    0 -> completeLogin(api.json.decodeFromJsonElement(LoginResponse.serializer(), body.data))
+                    0 -> completeLogin(
+                        serverUrl = serverUrl,
+                        login = ApiClient.sharedJson.decodeFromJsonElement(LoginResponse.serializer(), body.data),
+                    )
                     else -> throw Exception(body.msg.ifBlank { "Login failed" })
                 }
             } catch (e: Exception) {
@@ -79,7 +122,6 @@ class LoginViewModel(
         }
     }
 
-    /** Network failures in words a person can act on, instead of OkHttp's internals. */
     private fun describe(e: Exception): String = when {
         e is javax.net.ssl.SSLException || e.message?.contains("TLS", ignoreCase = true) == true ->
             "Couldn't make a secure connection. If the server uses plain HTTP, start the address with http://"
@@ -89,7 +131,6 @@ class LoginViewModel(
         else -> e.message ?: "Login failed"
     }
 
-    /** Second step of a password login: submit the TOTP code for the pending 2FA session. */
     fun verify2FA() {
         val s = _state.value
         val sessionId = s.twoFactorSessionId ?: return
@@ -97,13 +138,13 @@ class LoginViewModel(
             _state.value = s.copy(error = "Enter the 6-digit code from your authenticator app")
             return
         }
+        val serverUrl = normalizeEndpointUrl(s.serverUrl)
         _state.value = s.copy(loading = true, error = null)
         viewModelScope.launch {
             try {
-                val resp = api.service().verify2FA(OtpLoginRequest(otp = s.otp, sessionId = sessionId))
+                val resp = ApiClient.bareService(serverUrl).verify2FA(OtpLoginRequest(otp = s.otp, sessionId = sessionId))
                 val body = resp.body()
                 if (!resp.isSuccessful || body == null || body.code != 0 || body.data == null) {
-                    // A 404 means the ten-minute 2FA session expired: start over.
                     val expired = body?.code == CODE_NOT_FOUND
                     _state.value = _state.value.copy(
                         loading = false,
@@ -114,45 +155,77 @@ class LoginViewModel(
                     )
                     return@launch
                 }
-                completeLogin(body.data)
+                completeLogin(serverUrl = serverUrl, login = body.data)
             } catch (e: Exception) {
                 _state.value = _state.value.copy(loading = false, otp = "", error = e.message ?: "Verification failed")
             }
         }
     }
 
-    private suspend fun completeLogin(login: LoginResponse) {
-        session.saveSession(
+    private suspend fun completeLogin(serverUrl: String, login: LoginResponse) {
+        val s = _state.value
+        val basic = runCatching {
+            endpointRouter?.fetchBasicConfig(serverUrl)
+                ?: ApiClient.bareService(serverUrl).basicSiteConfig().body()?.data
+        }.getOrNull()
+        val alts = sanitizeAlternateUrls(
+            primaryUrl = serverUrl,
+            rawAlternates = listOfNotNull(s.alternateUrl.takeIf { it.isNotBlank() }),
+        )
+        val existing = accountStore.accountsNow()
+        val accountId = if (s.addAccountMode && existing.isNotEmpty()) {
+            AccountStore.newAccountId()
+        } else {
+            existing.firstOrNull { it.primaryUrl.equals(serverUrl, ignoreCase = true) }?.id
+                ?: AccountStore.DEFAULT_ACCOUNT_ID
+        }
+        val resolvedLabel = s.label.trim()
+            .ifBlank { basic?.title?.trim().orEmpty() }
+            .ifBlank { hostLabel(serverUrl) }
+        val account = DriveAccount(
+            id = accountId,
+            label = resolvedLabel,
+            accentColor = s.accentColor,
+            primaryUrl = serverUrl,
+            alternateUrls = alts,
+            routingMode = RoutingMode.AUTO,
+            pinnedInstanceId = basic?.instanceId.orEmpty(),
             accessToken = login.token.accessToken,
             refreshToken = login.token.refreshToken,
             accessExpiresAt = ApiClient.parseExpiresAt(login.token.accessExpires),
-            email = login.user.email,
-            nick = login.user.nickname,
+            userEmail = login.user.email,
+            userNick = login.user.nickname,
             userId = login.user.id,
         )
+        accountStore.upsertAccount(account, makeActive = true)
+        endpointRouter?.probeAccount(account, force = true)
         _state.value = _state.value.copy(loading = false, loggedIn = true, twoFactorSessionId = null, otp = "")
     }
 
-    /**
-     * Builds the server-side authorize URL for browser sign-in and stashes
-     * the PKCE verifier + state. The consent page bounces the code to the
-     * app through the `cloudreve://mount` deep link. Returns null when the
-     * server URL is missing.
-     */
     fun startOAuth(): String? {
-        val s0 = _state.value
-        if (s0.serverUrl.isBlank()) {
-            _state.value = s0.copy(error = "Enter the server URL first")
+        val s = _state.value
+        if (s.serverUrl.isBlank()) {
+            _state.value = s.copy(error = "Enter the server URL first")
             return null
         }
-        val s = s0.copy(serverUrl = normalizeServerUrl(s0.serverUrl))
+        val serverUrl = normalizeEndpointUrl(s.serverUrl)
+        val alts = sanitizeAlternateUrls(
+            primaryUrl = serverUrl,
+            rawAlternates = listOfNotNull(s.alternateUrl.takeIf { it.isNotBlank() }),
+        )
         val verifier = randomBase64Url(48)
         val challenge = base64Url(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()))
         val state = randomBase64Url(24)
-        val serverUrl = normalizeServerUrl(s.serverUrl)
         viewModelScope.launch {
-            session.saveServerUrl(serverUrl)
-            session.savePendingOAuth(verifier, state)
+            session.savePendingOAuth(
+                verifier = verifier,
+                state = state,
+                serverUrl = serverUrl,
+                label = s.label,
+                accentColor = s.accentColor,
+                alternateUrls = alts,
+                addAccountMode = s.addAccountMode,
+            )
         }
         val enc: (String) -> String = { URLEncoder.encode(it, "UTF-8") }
         return "${serverUrl.trimEnd('/')}/session/authorize" +
@@ -162,41 +235,66 @@ class LoginViewModel(
             "&code_challenge_method=S256"
     }
 
-    /** Exchanges the deep-link code for tokens. Called by the UI on `cloudreve://mount`. */
     fun completeOAuth(code: String, state: String) {
         _state.value = _state.value.copy(loading = true, error = null)
         viewModelScope.launch {
             try {
-                val pending = session.takePendingOAuth()
-                    ?: throw Exception("No pending sign-in — start again")
-                if (pending.second != state) {
+                val pending = session.takePendingOAuthDetails()
+                    ?: throw Exception("No pending sign-in - start again")
+                if (pending.state != state) {
                     throw Exception("OAuth state mismatch")
                 }
-                val resp = api.service().oauthToken(
+                val serverUrl = pending.serverUrl.ifBlank { session.serverUrlNow() }
+                if (serverUrl.isBlank()) {
+                    throw Exception("Missing server address")
+                }
+                val bare = ApiClient.bareService(serverUrl)
+                val resp = bare.oauthToken(
                     clientId = OAUTH_CLIENT_ID,
                     grantType = "authorization_code",
                     code = code,
                     redirectUri = OAUTH_REDIRECT,
-                    codeVerifier = pending.first,
+                    codeVerifier = pending.verifier,
                 )
                 val token = resp.body()
                 if (!resp.isSuccessful || token == null || token.accessToken.isEmpty()) {
                     throw Exception("Token exchange failed (HTTP ${resp.code()})")
                 }
-                // The token response carries no user; fetch profile from userinfo.
                 val info = runCatching {
-                    api.service().oauthUserInfo("Bearer ${token.accessToken}").body()
+                    bare.oauthUserInfo("Bearer ${token.accessToken}").body()
                 }.getOrNull()
-                session.saveSession(
+                val basic = runCatching {
+                    endpointRouter?.fetchBasicConfig(serverUrl) ?: bare.basicSiteConfig().body()?.data
+                }.getOrNull()
+                val existing = accountStore.accountsNow()
+                val accountId = if (pending.addAccountMode && existing.isNotEmpty()) {
+                    AccountStore.newAccountId()
+                } else {
+                    existing.firstOrNull { it.primaryUrl.equals(serverUrl, ignoreCase = true) }?.id
+                        ?: AccountStore.DEFAULT_ACCOUNT_ID
+                }
+                val label = pending.label.trim()
+                    .ifBlank { basic?.title?.trim().orEmpty() }
+                    .ifBlank { hostLabel(serverUrl) }
+                val account = DriveAccount(
+                    id = accountId,
+                    label = label,
+                    accentColor = pending.accentColor,
+                    primaryUrl = serverUrl,
+                    alternateUrls = sanitizeAlternateUrls(serverUrl, pending.alternateUrls),
+                    routingMode = RoutingMode.AUTO,
+                    pinnedInstanceId = basic?.instanceId.orEmpty(),
                     accessToken = token.accessToken,
                     refreshToken = token.refreshToken,
                     accessExpiresAt = if (token.expiresIn > 0) {
                         System.currentTimeMillis() + token.expiresIn * 1000
                     } else 0L,
-                    email = info?.email ?: "",
-                    nick = info?.name?.ifEmpty { info.preferredUsername } ?: "",
-                    userId = info?.sub ?: "",
+                    userEmail = info?.email.orEmpty(),
+                    userNick = info?.name?.ifEmpty { info.preferredUsername }.orEmpty(),
+                    userId = info?.sub.orEmpty(),
                 )
+                accountStore.upsertAccount(account, makeActive = true)
+                endpointRouter?.probeAccount(account, force = true)
                 _state.value = _state.value.copy(loading = false, loggedIn = true)
             } catch (e: Exception) {
                 _state.value = _state.value.copy(loading = false, error = e.message ?: "Sign-in failed")
@@ -208,16 +306,14 @@ class LoginViewModel(
         base64Url(ByteArray(bytes).also { SecureRandom().nextBytes(it) })
 
     private fun base64Url(data: ByteArray): String =
-        android.util.Base64.encodeToString(data, android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP)
-            .trim()
+        android.util.Base64.encodeToString(
+            data,
+            android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP,
+        ).trim()
 
     companion object {
-        /** serializer.CodeNotFullySuccess: password accepted, 2FA code still required. */
         private const val CODE_NOT_FULLY_SUCCESS = 203
-        /** serializer.CodeNotFound: here, the 2FA session expired. */
         private const val CODE_NOT_FOUND = 404
-
-        // Built-in public OAuth client (seeded by the server migration).
         private const val OAUTH_CLIENT_ID = "393a1839-f52e-498e-9972-e77cc2241eee"
         private const val OAUTH_REDIRECT = "/callback/desktop"
         private const val OAUTH_SCOPES =

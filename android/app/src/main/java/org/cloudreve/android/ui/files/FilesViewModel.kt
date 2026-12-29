@@ -1,10 +1,6 @@
 package org.cloudreve.android.ui.files
 
-import android.content.ContentValues
 import android.content.Context
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
@@ -12,38 +8,51 @@ import androidx.work.WorkManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import org.cloudreve.android.api.AccountClientPool
 import org.cloudreve.android.api.CapacityResponse
 import org.cloudreve.android.api.FileObject
+import org.cloudreve.android.data.AccountStore
 import org.cloudreve.android.data.ApiException
 import org.cloudreve.android.data.BackupStats
 import org.cloudreve.android.data.CameraUploadSettings
-import org.cloudreve.android.data.SessionManager
-import org.cloudreve.android.data.SyncFolderSettings
-import org.cloudreve.android.data.backup.BackupLedger
+import org.cloudreve.android.data.DownloadBadgeState
+import org.cloudreve.android.data.DownloadStore
+import org.cloudreve.android.data.DownloadedEntry
+import org.cloudreve.android.data.DriveAccount
 import org.cloudreve.android.data.FavoriteEntry
 import org.cloudreve.android.data.FavoritesStore
 import org.cloudreve.android.data.FileRepository
+import org.cloudreve.android.data.SessionManager
 import org.cloudreve.android.data.SortBy
 import org.cloudreve.android.data.SortOrder
+import org.cloudreve.android.data.SyncFolderSettings
 import org.cloudreve.android.data.ViewMode
 import org.cloudreve.android.data.ViewPrefs
 import org.cloudreve.android.data.ViewSettings
+import org.cloudreve.android.data.backup.BackupLedger
+import org.cloudreve.android.data.downloadStateFor
+import org.cloudreve.android.data.hostLabel
+import org.cloudreve.android.network.EndpointRouter
+import org.cloudreve.android.network.RouteState
 import org.cloudreve.android.util.CrUri
 import org.cloudreve.android.work.BackgroundSync
 import org.cloudreve.android.work.CameraUploadWorker
+import org.cloudreve.android.work.DownloadStatus
+import org.cloudreve.android.work.DownloadWorker
 import org.cloudreve.android.work.SyncFolderWorker
 import org.cloudreve.android.work.UploadStatus
 import org.cloudreve.android.work.UploadWorker
 import java.io.File
-import java.io.OutputStream
+import java.net.URLConnection
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+
+enum class AppTab { HOME, FILES, OFFLINE, ACTIVITY }
 
 /** Files-app style categories, each a server-side search over the whole drive. */
 enum class Category(val uri: String, val label: String, val filter: String? = null) {
@@ -61,49 +70,49 @@ enum class Category(val uri: String, val label: String, val filter: String? = nu
     }
 }
 
-/** Signed thumbnail URLs are refetched after this; servers typically sign for ~1 h. */
 internal const val THUMB_TTL_MS = 50L * 60 * 1000
 
-/** One-off message for the snackbar, optionally with an action such as Undo. */
 data class UiMessage(val text: String, val actionLabel: String? = null, val action: (() -> Unit)? = null)
 
+data class LocalCopy(
+    val file: File? = null,
+    val contentUri: String? = null,
+    val mimeType: String = "*/*",
+    val isStale: Boolean = false,
+    val source: DownloadBadgeState = DownloadBadgeState.DOWNLOADED,
+)
+
 data class FilesUiState(
-    /** Landing page with Recent and Categories; false while browsing a folder or category. */
     val home: Boolean = true,
+    val activeTab: AppTab = AppTab.HOME,
+    val showAllDrives: Boolean = false,
+    val accounts: List<DriveAccount> = emptyList(),
+    val activeAccountId: String = AccountStore.DEFAULT_ACCOUNT_ID,
+    val routes: Map<String, RouteState> = emptyMap(),
+    val capacitiesByAccount: Map<String, CapacityResponse> = emptyMap(),
     val recent: List<FileObject> = emptyList(),
     val recentLoading: Boolean = false,
     val currentUri: String = CrUri.MY_PREFIX,
     val files: List<FileObject> = emptyList(),
-    /** No usable listing yet: show a spinner instead of files. */
     val loading: Boolean = false,
-    /** A cached listing is on screen while a fresh one is fetched. */
     val revalidating: Boolean = false,
     val loadingMore: Boolean = false,
     val nextToken: String? = null,
     val error: String? = null,
     val snackbar: UiMessage? = null,
     val view: ViewPrefs = ViewPrefs(),
-    /** Paths of files picked in selection mode; empty means not selecting. */
     val selected: Set<String> = emptySet(),
-    /** Upload batches still running, newest last. */
     val uploads: List<UploadStatus> = emptyList(),
-    /** Periodic camera backup / folder mirror runs in progress. */
+    val activeDownloads: List<DownloadStatus> = emptyList(),
     val backgroundSyncs: List<BackgroundSync.Status> = emptyList(),
-    /** Photo backup standing; null while off, unpermitted or not yet computed. */
     val backupStats: BackupStats.Stats? = null,
-    /** Rejected or missing photo backup items shown in the Sync & Activity center. */
     val backupIssues: List<BackupLedger.Item> = emptyList(),
-    /** Account storage capacity for the Home storage card. */
     val capacity: CapacityResponse? = null,
-    /** Connected server host (for subtle display on Home and Sync & Activity). */
     val serverHost: String = "",
-    /** Current SAF folder sync settings snapshot. */
     val syncFolder: SyncFolderSettings.Snapshot? = null,
-    /** Files being fetched for open/download: path to fraction (null = size unknown). */
+    /** Inline open-fetch progress: canonical path -> fraction (null = indeterminate). */
     val downloading: Map<String, Float?> = emptyMap(),
-    /** Non-null while the search UI is open (even with an empty query). */
     val searchQuery: String? = null,
-    /** Folder the search is limited to; null = whole drive. */
     val searchScope: String? = null,
     val searchType: Category? = null,
     val searchResults: List<FileObject> = emptyList(),
@@ -112,23 +121,68 @@ data class FilesUiState(
     val searchLoadingMore: Boolean = false,
     val searchError: String? = null,
     val favorites: List<FavoriteEntry> = emptyList(),
-    /** File a deep link resolved to; the screen opens it once and clears. */
+    val allFavorites: List<FavoriteEntry> = emptyList(),
+    val downloads: List<DownloadedEntry> = emptyList(),
+    val allDownloads: List<DownloadedEntry> = emptyList(),
     val pendingOpen: FileObject? = null,
+    val pendingOpenLocal: LocalCopy? = null,
 ) {
-    val favoritePaths: Set<String> get() = favorites.map { it.path }.toSet()
+    val activeAccount: DriveAccount?
+        get() = accounts.firstOrNull { it.id == activeAccountId } ?: accounts.firstOrNull()
+
+    val activeRoute: RouteState?
+        get() = routes[activeAccountId]
+
+    val favoritePaths: Set<String> get() = favorites.map { CrUri.canonical(it.path) }.toSet()
+    val downloadedByPath: Map<String, DownloadedEntry>
+        get() = downloads.associateBy { CrUri.canonical(it.path) }
+    val favoriteByPath: Map<String, FavoriteEntry>
+        get() = favorites.associateBy { CrUri.canonical(it.path) }
+
+    val savedItemCount: Int
+        get() {
+            val keys = buildSet {
+                allFavorites.forEach { add(it.canonicalKey) }
+                allDownloads.forEach { add(it.canonicalKey) }
+            }
+            return keys.size
+        }
+
+    val activeTransferCount: Int
+        get() = uploads.size + activeDownloads.size + downloading.size + backgroundSyncs.size
+
+    fun downloadBadgeFor(file: FileObject): DownloadBadgeState {
+        if (file.isFolder) return DownloadBadgeState.NONE
+        val key = CrUri.canonical(file.path)
+        return downloadStateFor(
+            file = file,
+            downloaded = downloadedByPath[key],
+            favorite = favoriteByPath[key],
+        )
+    }
+
+    fun isDownloading(path: String): Boolean {
+        val canonical = CrUri.canonical(path)
+        return path in downloading || activeDownloads.any {
+            it.accountId == activeAccountId && CrUri.canonical(it.path) == canonical
+        }
+    }
+
+    fun downloadProgressFor(path: String): Float? {
+        val canonical = CrUri.canonical(path)
+        activeDownloads.firstOrNull {
+            it.accountId == activeAccountId && CrUri.canonical(it.path) == canonical
+        }?.let { return it.fraction }
+        return downloading[path]
+    }
+
     val selecting: Boolean get() = selected.isNotEmpty()
-    /** Uploads landing in the folder on screen; shown inline above the files. */
     val uploadsHere: List<UploadStatus> get() = uploads.filter { it.parentUri == currentUri }
     val category: Category? get() = Category.fromUri(currentUri)
-    /** Category listings mix folders; the row subtitle names each file's folder. */
     val virtual: Boolean get() = category != null
     val inTrash: Boolean get() = category == Category.TRASH
     val backupRunning: Boolean get() = backgroundSyncs.any { it.kind == BackgroundSync.Kind.CAMERA }
 
-    /**
-     * "24 items" for the top bar; "50+ items" while more pages remain, since
-     * the cursor-paginated API gives no total. Null while nothing is loaded.
-     */
     val itemCountLabel: String?
         get() {
             if (loading && files.isEmpty()) return null
@@ -137,16 +191,14 @@ data class FilesUiState(
             val more = if (nextToken != null) "+" else ""
             return "${"%,d".format(n)}$more item${if (n == 1 && more.isEmpty()) "" else "s"}"
         }
-    /** Effective display mode: galleries keep their own preference. */
+
     val effectiveMode: ViewMode get() = if (category?.gallery == true) view.galleryMode else view.mode
     val folderName: String
-        get() {
-            return category?.label ?: CrUri.displayName(currentUri)
-        }
+        get() = category?.label ?: CrUri.displayName(currentUri)
 }
 
 class FilesViewModel(
-    private val repo: FileRepository,
+    private val defaultRepo: FileRepository,
     private val favorites: FavoritesStore,
     private val viewSettings: ViewSettings,
     private val workManager: WorkManager,
@@ -155,17 +207,18 @@ class FilesViewModel(
     private val backupLedger: BackupLedger,
     private val syncFolderSettings: SyncFolderSettings? = null,
     private val sessionManager: SessionManager? = null,
-    /** Invoked when the server no longer accepts our session; the caller returns to login. */
+    private val accountStore: AccountStore? = sessionManager?.accountStore,
+    private val endpointRouter: EndpointRouter? = null,
+    private val clientPool: AccountClientPool? = null,
+    private val downloadStore: DownloadStore? = null,
     private val onSessionExpired: suspend () -> Unit,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(FilesUiState())
     val state: StateFlow<FilesUiState> = _state
 
-    /** Resolved thumbnail URLs by file id with fetch time, shared across list/grid recompositions. */
     private val thumbCache = ConcurrentHashMap<String, Pair<String, Long>>()
     private val noThumb = ConcurrentHashMap.newKeySet<String>()
-    /** Last progress emission per path; download callbacks fire every 256 KB. */
     private val lastProgressAt = ConcurrentHashMap<String, Long>()
 
     private companion object {
@@ -177,15 +230,22 @@ class FilesViewModel(
     }
 
     private val downloadJobs = ConcurrentHashMap<String, Job>()
-    /** Finished upload ids already reported, so a replayed WorkInfo is not announced twice. */
-    private val announcedUploads = HashSet<java.util.UUID>()
+    private val announcedUploads = HashSet<UUID>()
+    private val announcedDownloads = HashSet<UUID>()
+    private val listingCache = HashMap<String, Listing>()
+    private data class Listing(val files: List<FileObject>, val nextToken: String?, val sortKey: SortOrder)
+
+    private fun repo(): FileRepository {
+        val pool = clientPool ?: return defaultRepo
+        return pool.repositoryFor(_state.value.activeAccountId)
+    }
 
     init {
+        observeAccountsAndRoutes()
+        observeUploadsAndDownloads()
         loadRecent()
         loadBackupStats()
         loadCapacity()
-        observeUploads()
-        // Settings toggles (enable, include videos, folder) change the numbers.
         viewModelScope.launch { cameraSettings.snapshot.collect { loadBackupStats() } }
         syncFolderSettings?.let { settings ->
             viewModelScope.launch {
@@ -194,19 +254,25 @@ class FilesViewModel(
                 }
             }
         }
-        sessionManager?.let { session ->
-            viewModelScope.launch {
-                session.serverUrl.collect { url ->
-                    val host = runCatching { java.net.URI(url).host }.getOrNull()
-                        ?.takeIf { it.isNotBlank() }
-                        ?: url.removePrefix("https://").removePrefix("http://").trimEnd('/')
-                    _state.value = _state.value.copy(serverHost = host)
-                }
-            }
-        }
         viewModelScope.launch {
             favorites.entries.collect { list ->
-                _state.value = _state.value.copy(favorites = list)
+                val activeId = _state.value.activeAccountId
+                _state.value = _state.value.copy(
+                    allFavorites = list,
+                    favorites = list.filter { it.accountId == activeId },
+                )
+            }
+        }
+        downloadStore?.let { store ->
+            viewModelScope.launch(Dispatchers.IO) { store.pruneMissing() }
+            viewModelScope.launch {
+                store.entries.collect { list ->
+                    val activeId = _state.value.activeAccountId
+                    _state.value = _state.value.copy(
+                        allDownloads = list,
+                        downloads = list.filter { it.accountId == activeId },
+                    )
+                }
             }
         }
         viewModelScope.launch {
@@ -214,20 +280,149 @@ class FilesViewModel(
             viewSettings.prefs.collect { prefs ->
                 val sortChanged = prefs.sort != _state.value.view.sort
                 _state.value = _state.value.copy(view = prefs)
-                // Sorting is done server-side, so a new order means a new listing.
                 if (!first && sortChanged) refresh()
                 first = false
             }
         }
     }
 
-    /** Last good listing per folder, so going back (or returning) paints instantly. */
-    private val listingCache = HashMap<String, Listing>()
-    private data class Listing(val files: List<FileObject>, val nextToken: String?, val sortKey: SortOrder)
+    private fun observeAccountsAndRoutes() {
+        accountStore?.let { store ->
+            viewModelScope.launch {
+                store.ensureMigrated()
+                store.accounts.collect { list ->
+                    val signedIn = list.filter { it.isSignedIn }
+                    val prevActive = _state.value.activeAccountId
+                    val activeId = store.activeAccountIdNow()
+                        ?.takeIf { id -> signedIn.any { it.id == id } }
+                        ?: signedIn.firstOrNull()?.id
+                        ?: prevActive
+                    val activeAcc = signedIn.firstOrNull { it.id == activeId }
+                    _state.value = _state.value.copy(
+                        accounts = signedIn,
+                        activeAccountId = activeId,
+                        serverHost = activeAcc?.primaryUrl?.let(::hostLabel).orEmpty(),
+                        favorites = _state.value.allFavorites.filter { it.accountId == activeId },
+                        downloads = _state.value.allDownloads.filter { it.accountId == activeId },
+                    )
+                    loadAllCapacities(signedIn)
+                    if (activeId != prevActive && signedIn.isNotEmpty()) {
+                        onAccountSwitched()
+                    }
+                }
+            }
+            viewModelScope.launch {
+                store.activeAccountId.collect { id ->
+                    if (id.isNullOrBlank()) return@collect
+                    if (id != _state.value.activeAccountId && _state.value.accounts.any { it.id == id }) {
+                        val acc = _state.value.accounts.first { it.id == id }
+                        _state.value = _state.value.copy(
+                            activeAccountId = id,
+                            serverHost = hostLabel(acc.primaryUrl),
+                            favorites = _state.value.allFavorites.filter { it.accountId == id },
+                            downloads = _state.value.allDownloads.filter { it.accountId == id },
+                        )
+                        onAccountSwitched()
+                    }
+                }
+            }
+        } ?: sessionManager?.let { session ->
+            viewModelScope.launch {
+                session.serverUrl.collect { url ->
+                    _state.value = _state.value.copy(serverHost = hostLabel(url))
+                }
+            }
+        }
+        endpointRouter?.let { router ->
+            viewModelScope.launch {
+                router.routes.collect { map ->
+                    _state.value = _state.value.copy(routes = map)
+                }
+            }
+        }
+    }
+
+    private fun onAccountSwitched() {
+        listingCache.clear()
+        thumbCache.clear()
+        noThumb.clear()
+        _state.value = _state.value.copy(
+            currentUri = CrUri.MY_PREFIX,
+            files = emptyList(),
+            recent = emptyList(),
+            selected = emptySet(),
+            capacity = _state.value.capacitiesByAccount[_state.value.activeAccountId],
+            error = null,
+        )
+        loadRecent()
+        loadCapacity()
+        if (!_state.value.home && _state.value.activeTab == AppTab.FILES) refresh()
+    }
+
+    fun switchAccount(accountId: String, openFiles: Boolean = false) {
+        viewModelScope.launch {
+            accountStore?.setActiveAccount(accountId)
+            val acc = _state.value.accounts.firstOrNull { it.id == accountId } ?: return@launch
+            _state.value = _state.value.copy(
+                showAllDrives = false,
+                activeAccountId = accountId,
+                serverHost = hostLabel(acc.primaryUrl),
+                favorites = _state.value.allFavorites.filter { it.accountId == accountId },
+                downloads = _state.value.allDownloads.filter { it.accountId == accountId },
+            )
+            onAccountSwitched()
+            if (openFiles) {
+                openMyFiles()
+            }
+        }
+    }
+
+    fun setShowAllDrives(all: Boolean) {
+        _state.value = _state.value.copy(showAllDrives = all)
+        if (all) loadAllCapacities(_state.value.accounts)
+    }
+
+    fun recheckRoutes() {
+        viewModelScope.launch {
+            endpointRouter?.probeAll(force = true)
+            _state.value = _state.value.copy(snackbar = UiMessage("Routes checked"))
+        }
+    }
+
+    fun selectTab(tab: AppTab) {
+        when (tab) {
+            AppTab.HOME -> {
+                _state.value = _state.value.copy(
+                    activeTab = AppTab.HOME,
+                    home = true,
+                    currentUri = CrUri.MY_PREFIX,
+                    selected = emptySet(),
+                )
+                loadRecent()
+                loadBackupStats()
+                loadCapacity()
+            }
+            AppTab.FILES -> {
+                val wasFiles = _state.value.activeTab == AppTab.FILES && !_state.value.home
+                _state.value = _state.value.copy(activeTab = AppTab.FILES, home = false)
+                if (!wasFiles) refresh()
+            }
+            AppTab.OFFLINE -> {
+                _state.value = _state.value.copy(activeTab = AppTab.OFFLINE, selected = emptySet())
+                viewModelScope.launch(Dispatchers.IO) { downloadStore?.pruneMissing() }
+            }
+            AppTab.ACTIVITY -> {
+                _state.value = _state.value.copy(activeTab = AppTab.ACTIVITY, selected = emptySet())
+                loadBackupStats()
+            }
+        }
+    }
 
     fun refresh() {
         val uri = _state.value.currentUri
-        val cached = listingCache[uri]?.takeIf { it.sortKey == _state.value.view.sort }
+        val accountId = _state.value.activeAccountId
+        val cacheKey = "$accountId|$uri"
+        val cached = listingCache[cacheKey]?.takeIf { it.sortKey == _state.value.view.sort }
         _state.value = _state.value.copy(
             loading = cached == null,
             revalidating = cached != null,
@@ -238,12 +433,12 @@ class FilesViewModel(
             loadingMore = false,
         )
         viewModelScope.launch {
+            withContext(Dispatchers.IO) { downloadStore?.pruneMissing() }
             try {
                 val res = list(uri)
-                // The user may have moved on while this was in flight.
-                if (_state.value.currentUri != uri) return@launch
+                if (_state.value.currentUri != uri || _state.value.activeAccountId != accountId) return@launch
                 val files = sortFiles(res.files)
-                listingCache[uri] = Listing(files, res.pagination.nextToken, _state.value.view.sort)
+                listingCache[cacheKey] = Listing(files, res.pagination.nextToken, _state.value.view.sort)
                 _state.value = _state.value.copy(
                     loading = false,
                     revalidating = false,
@@ -252,9 +447,8 @@ class FilesViewModel(
                 )
                 prefetchThumbs(files)
             } catch (e: Exception) {
-                if (_state.value.currentUri != uri) return@launch
+                if (_state.value.currentUri != uri || _state.value.activeAccountId != accountId) return@launch
                 if (!handleSessionExpiry(e)) {
-                    // Keep showing the cached files if we had them; only surface the error otherwise.
                     _state.value = _state.value.copy(
                         loading = false,
                         revalidating = false,
@@ -270,15 +464,15 @@ class FilesViewModel(
         val s = _state.value
         val token = s.nextToken ?: return
         val uri = s.currentUri
+        val accountId = s.activeAccountId
         if (s.loadingMore) return
         _state.value = s.copy(loadingMore = true)
         viewModelScope.launch {
             try {
                 val res = list(uri, token)
-                // The user may have navigated away; the page belongs to the old folder.
-                if (_state.value.currentUri != uri) return@launch
+                if (_state.value.currentUri != uri || _state.value.activeAccountId != accountId) return@launch
                 val files = sortFiles(_state.value.files + res.files)
-                listingCache[uri] = Listing(files, res.pagination.nextToken, _state.value.view.sort)
+                listingCache["$accountId|$uri"] = Listing(files, res.pagination.nextToken, _state.value.view.sort)
                 _state.value = _state.value.copy(
                     loadingMore = false,
                     files = files,
@@ -294,10 +488,9 @@ class FilesViewModel(
 
     private suspend fun list(uri: String, token: String? = null) =
         if (Category.fromUri(uri) != null) {
-            // Categories read like a timeline, as in the Files app.
-            repo.list(uri, pageToken = token, orderBy = "updated_at", orderDirection = "desc")
+            repo().list(uri, pageToken = token, orderBy = "updated_at", orderDirection = "desc")
         } else {
-            repo.list(
+            repo().list(
                 uri,
                 pageToken = token,
                 orderBy = _state.value.view.sort.by.apiName,
@@ -305,7 +498,6 @@ class FilesViewModel(
             )
         }
 
-    /** True (and session torn down) when the error means we must log in again. */
     private suspend fun handleSessionExpiry(e: Exception): Boolean {
         if (e is ApiException && e.code == ApiException.CODE_LOGIN_REQUIRED) {
             onSessionExpired()
@@ -316,13 +508,16 @@ class FilesViewModel(
 
     fun navigateTo(file: FileObject) {
         if (!file.isFolder) return
-        _state.value = _state.value.copy(currentUri = file.path, home = false)
+        _state.value = _state.value.copy(currentUri = file.path, home = false, activeTab = AppTab.FILES)
         refresh()
     }
 
-    /** Up one folder; from the root folder or a category back to the home page. */
     fun navigateUp(): Boolean {
         val s = _state.value
+        if (s.activeTab == AppTab.OFFLINE || s.activeTab == AppTab.ACTIVITY) {
+            selectTab(AppTab.HOME)
+            return true
+        }
         if (s.home) return false
         if (CrUri.isRoot(s.currentUri) || s.virtual) {
             goHome()
@@ -334,18 +529,9 @@ class FilesViewModel(
     }
 
     fun goHome() {
-        _state.value = _state.value.copy(home = true, currentUri = CrUri.MY_PREFIX, selected = emptySet())
-        loadRecent()
-        loadBackupStats()
-        loadCapacity()
+        selectTab(AppTab.HOME)
     }
 
-    /**
-     * `cloudreve://` link tapped outside the app. `my/...` names a file or
-     * folder; stat answers which (folders list, files open in the viewer),
-     * `trash` opens the Trash category. A dead link lands on the folder's
-     * usual error listing.
-     */
     fun openDeepLink(raw: String) {
         val uri = raw.trimEnd('/')
         if (uri == Category.TRASH.uri) {
@@ -354,10 +540,13 @@ class FilesViewModel(
         }
         if (!uri.startsWith(CrUri.MY_PREFIX)) return
         viewModelScope.launch {
-            val file = runCatching { repo.stat(uri) }.getOrNull()
+            val file = runCatching { repo().stat(uri) }.getOrNull()
             if (file != null) {
                 _state.value = _state.value.copy(
-                    home = false, currentUri = CrUri.parent(uri), pendingOpen = file,
+                    home = false,
+                    activeTab = AppTab.FILES,
+                    currentUri = CrUri.parent(uri),
+                    pendingOpen = file,
                 )
                 refresh()
             } else {
@@ -370,19 +559,22 @@ class FilesViewModel(
         _state.value = _state.value.copy(pendingOpen = null)
     }
 
-    /** Jump straight to a folder by URI (used by the backup card). */
+    fun consumePendingOpenLocal() {
+        _state.value = _state.value.copy(pendingOpenLocal = null)
+    }
+
     fun openFolder(uri: String) {
-        _state.value = _state.value.copy(home = false, currentUri = uri)
+        _state.value = _state.value.copy(home = false, activeTab = AppTab.FILES, currentUri = uri)
         refresh()
     }
 
     fun openMyFiles() {
-        _state.value = _state.value.copy(home = false, currentUri = CrUri.MY_PREFIX)
+        _state.value = _state.value.copy(home = false, activeTab = AppTab.FILES, currentUri = CrUri.MY_PREFIX)
         refresh()
     }
 
     fun openCategory(category: Category) {
-        _state.value = _state.value.copy(home = false, currentUri = category.uri)
+        _state.value = _state.value.copy(home = false, activeTab = AppTab.FILES, currentUri = category.uri)
         refresh()
     }
 
@@ -402,13 +594,31 @@ class FilesViewModel(
     }
 
     fun loadCapacity() {
+        val accountId = _state.value.activeAccountId
         viewModelScope.launch {
-            val cap = runCatching { repo.capacity() }.getOrNull()
-            if (cap != null) _state.value = _state.value.copy(capacity = cap)
+            val cap = runCatching { repo().capacity() }.getOrNull()
+            if (cap != null) {
+                _state.value = _state.value.copy(
+                    capacity = if (_state.value.activeAccountId == accountId) cap else _state.value.capacity,
+                    capacitiesByAccount = _state.value.capacitiesByAccount + (accountId to cap),
+                )
+            }
         }
     }
 
-    /** Retries a single rejected or missing photo backup entry. */
+    private fun loadAllCapacities(accounts: List<DriveAccount>) {
+        val pool = clientPool ?: return
+        accounts.forEach { acc ->
+            viewModelScope.launch {
+                val cap = runCatching { pool.repositoryFor(acc.id).capacity() }.getOrNull() ?: return@launch
+                _state.value = _state.value.copy(
+                    capacitiesByAccount = _state.value.capacitiesByAccount + (acc.id to cap),
+                    capacity = if (_state.value.activeAccountId == acc.id) cap else _state.value.capacity,
+                )
+            }
+        }
+    }
+
     fun retryBackupItem(context: Context, sha256: String) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { backupLedger.forgetByHash(sha256) }
@@ -418,7 +628,6 @@ class FilesViewModel(
         }
     }
 
-    /** Triggers an immediate run of folder sync when configured and enabled. */
     fun syncFolderNow(context: Context) {
         val snap = _state.value.syncFolder ?: return
         if (!snap.enabled || snap.treeUri == null) return
@@ -426,7 +635,6 @@ class FilesViewModel(
         _state.value = _state.value.copy(snackbar = UiMessage("Folder sync queued"))
     }
 
-    /** Triggers camera backup and folder sync if either is enabled. */
     fun syncAllNow(context: Context) {
         viewModelScope.launch {
             val cam = cameraSettings.snapshotNow()
@@ -440,40 +648,37 @@ class FilesViewModel(
                 SyncFolderWorker.syncNow(context, folder.wifiOnly)
                 kicked++
             }
+            endpointRouter?.probeAll(force = true)
             loadCapacity()
             loadBackupStats()
             _state.value = _state.value.copy(
                 snackbar = UiMessage(
-                    if (kicked > 0) "Sync started" else "Storage status refreshed"
-                )
+                    if (kicked > 0) "Sync started" else "Routes and storage refreshed",
+                ),
             )
         }
     }
 
-    /** Refreshes every offline favorite sequentially without dropping existing copies on failure. */
     fun refreshAllFavorites(context: Context) {
-        val entries = _state.value.favorites
+        val entries = _state.value.allFavorites
         if (entries.isEmpty()) return
-        viewModelScope.launch {
-            var ok = 0
-            var fail = 0
-            for (entry in entries) {
-                runCatching {
-                    val url = repo.downloadUrl(entry.path)
-                    repo.downloadToFile(url, File(entry.localFile)) { _, _ -> }
-                    favorites.put(entry.copy(savedAt = System.currentTimeMillis()))
-                }.onSuccess { ok++ }.onFailure { fail++ }
-            }
-            _state.value = _state.value.copy(
-                snackbar = UiMessage(
-                    if (fail == 0) "Updated $ok offline file${if (ok == 1) "" else "s"}"
-                    else "Updated $ok, $fail failed"
-                )
+        entries.forEach { entry ->
+            DownloadWorker.enqueueKeepOffline(
+                context = context,
+                accountId = entry.accountId,
+                path = entry.path,
+                fileId = "",
+                name = entry.name,
+                size = entry.size,
+                updatedAt = entry.remoteUpdatedAt,
+                replaceExisting = true,
             )
         }
+        _state.value = _state.value.copy(
+            snackbar = UiMessage("Updating ${entries.size} offline file${if (entries.size == 1) "" else "s"}"),
+        )
     }
 
-    /** Photos the server refused, or that went missing from it, become pending again. */
     fun retryFailedBackups(context: Context) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
@@ -489,22 +694,25 @@ class FilesViewModel(
         viewModelScope.launch { kickBackup(context) }
     }
 
-    /** A manual run while paused is the user's resume gesture. */
     private suspend fun kickBackup(context: Context) {
         val snap = cameraSettings.snapshotNow()
         if (snap.paused) CameraUploadWorker.resume(context)
         else CameraUploadWorker.syncNow(context, snap.wifiOnly)
     }
 
-    /** Newest files across the drive for the home page's Recent strip. */
     fun loadRecent() {
+        val accountId = _state.value.activeAccountId
         if (_state.value.recentLoading) return
         _state.value = _state.value.copy(recentLoading = true)
         viewModelScope.launch {
             runCatching {
-                repo.list(Category.RECENT.uri, orderBy = "updated_at", orderDirection = "desc", pageSize = RECENT_COUNT)
+                repo().list(Category.RECENT.uri, orderBy = "updated_at", orderDirection = "desc", pageSize = RECENT_COUNT)
             }.onSuccess { res ->
-                _state.value = _state.value.copy(recent = res.files.filter { !it.isFolder }, recentLoading = false)
+                if (_state.value.activeAccountId == accountId) {
+                    _state.value = _state.value.copy(recent = res.files.filter { !it.isFolder }, recentLoading = false)
+                } else {
+                    _state.value = _state.value.copy(recentLoading = false)
+                }
             }.onFailure { e ->
                 _state.value = _state.value.copy(recentLoading = false)
                 if (!handleSessionExpiry(e as? Exception ?: Exception(e))) {
@@ -516,7 +724,7 @@ class FilesViewModel(
 
     // ---- transfers --------------------------------------------------------
 
-    private fun observeUploads() {
+    private fun observeUploadsAndDownloads() {
         viewModelScope.launch {
             var wasRunning = false
             workManager.getWorkInfosByTagFlow(BackgroundSync.TAG).collect { infos ->
@@ -535,6 +743,13 @@ class FilesViewModel(
                 if (statuses.any { !it.active }) workManager.pruneWork()
             }
         }
+        viewModelScope.launch {
+            workManager.getWorkInfosByTagFlow(DownloadWorker.TAG).collect { infos ->
+                val statuses = infos.map(DownloadStatus::from)
+                _state.value = _state.value.copy(activeDownloads = statuses.filter { it.active })
+                statuses.filter { !it.active && announcedDownloads.add(it.id) }.forEach(::announceDownload)
+            }
+        }
     }
 
     private fun announceUpload(u: UploadStatus) {
@@ -544,55 +759,136 @@ class FilesViewModel(
             u.uploaded == 0 -> "Upload failed" + (u.error?.let { ": $it" } ?: "")
             else -> "Uploaded ${u.uploaded}, ${u.failed} failed"
         }
-        _state.value = _state.value.copy(snackbar = (message).toMessage())
+        _state.value = _state.value.copy(snackbar = message.toMessage())
         if (u.uploaded > 0) {
             if (_state.value.home) loadRecent() else if (u.parentUri == _state.value.currentUri) refresh()
         }
     }
 
-    fun cancelUpload(id: java.util.UUID) {
+    private fun announceDownload(d: DownloadStatus) {
+        val message = when {
+            d.state == WorkInfo.State.CANCELLED -> "Download cancelled"
+            d.state == WorkInfo.State.SUCCEEDED && d.mode == DownloadWorker.MODE_KEEP_OFFLINE -> "${d.name} available offline"
+            d.state == WorkInfo.State.SUCCEEDED -> "Saved ${d.name}"
+            d.state == WorkInfo.State.FAILED -> "Download failed" + (d.error?.let { ": $it" } ?: "")
+            else -> return
+        }
+        _state.value = _state.value.copy(snackbar = message.toMessage())
+    }
+
+    fun cancelUpload(id: UUID) {
+        workManager.cancelWorkById(id)
+    }
+
+    fun cancelDownload(id: UUID) {
         workManager.cancelWorkById(id)
     }
 
     /**
-     * Fetches [file] into the app cache, reusing a previous copy when the size
-     * still matches, and reports progress in [FilesUiState.downloading]. A
-     * second call for a file already in flight cancels that download.
+     * Resolves an existing local copy (offline favorite, remembered download, or
+     * persistent app download) for [file] without touching the network.
      */
-    fun fetchForOpen(context: Context, file: FileObject, onReady: (File) -> Unit) {
+    suspend fun resolveLocalCopy(context: Context, file: FileObject): LocalCopy? = withContext(Dispatchers.IO) {
+        val accountId = _state.value.activeAccountId
+        val canonical = CrUri.canonical(file.path)
+        val mime = URLConnection.guessContentTypeFromName(file.name) ?: "*/*"
+
+        _state.value.favorites.firstOrNull { CrUri.canonical(it.path) == canonical }?.let { fav ->
+            val f = File(fav.localFile)
+            if (f.isFile && (f.length() > 0L || file.size == 0L)) {
+                val stale = fav.remoteUpdatedAt.isNotBlank() && file.updatedAt.isNotBlank() && fav.remoteUpdatedAt != file.updatedAt
+                return@withContext LocalCopy(
+                    file = f,
+                    mimeType = mime,
+                    isStale = stale,
+                    source = if (stale) DownloadBadgeState.STALE else DownloadBadgeState.OFFLINE,
+                )
+            }
+        }
+
+        _state.value.downloads.firstOrNull { CrUri.canonical(it.path) == canonical }?.let { dl ->
+            val stale = downloadStateFor(file, dl, null) == DownloadBadgeState.STALE
+            if (dl.localPath.isNotBlank()) {
+                val f = File(dl.localPath)
+                if (f.isFile && (f.length() > 0L || file.size == 0L)) {
+                    return@withContext LocalCopy(
+                        file = f,
+                        mimeType = dl.mimeType.ifBlank { mime },
+                        isStale = stale,
+                        source = if (stale) DownloadBadgeState.STALE else DownloadBadgeState.DOWNLOADED,
+                    )
+                }
+            }
+            if (dl.contentUri.isNotBlank() && downloadStore?.isLocallyAvailable(dl) == true) {
+                return@withContext LocalCopy(
+                    contentUri = dl.contentUri,
+                    mimeType = dl.mimeType.ifBlank { mime },
+                    isStale = stale,
+                    source = if (stale) DownloadBadgeState.STALE else DownloadBadgeState.DOWNLOADED,
+                )
+            }
+        }
+
+        val persistent = persistentFileFor(context, accountId, file)
+        if (persistent.isFile && persistent.length() == file.size && file.size >= 0L) {
+            return@withContext LocalCopy(file = persistent, mimeType = mime, source = DownloadBadgeState.DOWNLOADED)
+        }
+        null
+    }
+
+    /**
+     * Opens a local copy immediately if remembered; otherwise downloads it into
+     * persistent app storage and records it in [DownloadStore] so returning to
+     * the folder highlights it and never re-downloads it.
+     */
+    fun fetchForOpen(context: Context, file: FileObject, onReady: (File?, String?) -> Unit) {
         downloadJobs.remove(file.path)?.let {
             it.cancel()
             return
         }
-        val dest = cacheFileFor(context, file)
-        if (dest.exists() && dest.length() == file.size) {
-            onReady(dest)
-            return
-        }
-        setDownloading(file.path, null)
-        val job = viewModelScope.launch {
-            try {
-                val url = repo.downloadUrl(file.path)
-                repo.downloadToFile(url, dest) { done, total ->
-                    setDownloading(file.path, if (total > 0) done.toFloat() / total else null)
-                }
-                onReady(dest)
-            } catch (_: CancellationException) {
-                // user cancelled; nothing to say
-            } catch (e: Exception) {
-                _state.value = _state.value.copy(snackbar = (e.message ?: "Download failed").toMessage())
-            } finally {
-                downloadJobs.remove(file.path)
-                clearDownloading(file.path)
+        viewModelScope.launch {
+            val local = resolveLocalCopy(context, file)
+            if (local != null && !local.isStale) {
+                onReady(local.file, local.contentUri)
+                return@launch
             }
+            val accountId = _state.value.activeAccountId
+            val dest = persistentFileFor(context, accountId, file)
+            setDownloading(file.path, null)
+            val job = viewModelScope.launch {
+                try {
+                    val url = repo().downloadUrl(file.path)
+                    repo().downloadToFile(url, dest) { done, total ->
+                        setDownloading(file.path, if (total > 0) done.toFloat() / total else null)
+                    }
+                    downloadStore?.put(
+                        DownloadedEntry(
+                            accountId = accountId,
+                            path = file.path,
+                            fileId = file.id,
+                            name = file.name,
+                            size = dest.length().takeIf { it > 0L } ?: file.size,
+                            remoteUpdatedAt = file.updatedAt,
+                            localPath = dest.absolutePath,
+                            mimeType = URLConnection.guessContentTypeFromName(file.name) ?: "application/octet-stream",
+                            downloadedAt = System.currentTimeMillis(),
+                            isArchive = false,
+                        ),
+                    )
+                    onReady(dest, null)
+                } catch (_: CancellationException) {
+                } catch (e: Exception) {
+                    _state.value = _state.value.copy(snackbar = (e.message ?: "Download failed").toMessage())
+                } finally {
+                    downloadJobs.remove(file.path)
+                    clearDownloading(file.path)
+                }
+            }
+            downloadJobs[file.path] = job
         }
-        downloadJobs[file.path] = job
     }
 
     private fun setDownloading(path: String, fraction: Float?) {
-        // Progress callbacks arrive every 256 KB; emitting each one recomposes
-        // the whole file list. Throttle to ~5 updates a second; null (start)
-        // and 1.0 (done) always pass through.
         val now = System.currentTimeMillis()
         val last = lastProgressAt[path] ?: 0L
         if (fraction != null && fraction < 1f && now - last < PROGRESS_INTERVAL_MS) return
@@ -605,118 +901,98 @@ class FilesViewModel(
         _state.value = _state.value.copy(downloading = _state.value.downloading - path)
     }
 
-    private fun cacheFileFor(context: Context, file: FileObject): File =
-        File(File(context.cacheDir, "downloads"), file.id).resolve(file.name)
+    private fun persistentFileFor(context: Context, accountId: String, file: FileObject): File {
+        val safeName = file.name.replace(Regex("[/\\\\:*?\"<>|]"), "_")
+        val key = file.id.ifBlank { CrUri.canonical(file.path).hashCode().toString() }
+        return File(File(File(context.filesDir, "downloads"), accountId), key).resolve(safeName)
+    }
 
     /**
-     * Downloads [file] somewhere the user can actually find it: the MediaStore
-     * Downloads collection on API 29+, the app's external files dir below that.
-     * Folders come down as a server-built zip named "<folder>.zip". Progress
-     * shows in [FilesUiState.downloading]; the snackbar reports the saved name.
+     * Enqueues a background download via [DownloadWorker] with full Android
+     * progress and completion notifications. Skips re-downloading when a fresh
+     * copy already exists unless [forceRedownload] is true.
      */
-    fun saveToDevice(context: Context, file: FileObject) {
-        val key = "save:${file.path}"
-        downloadJobs.remove(key)?.cancel()
-        setDownloading(file.path, null)
-        val job = viewModelScope.launch {
-            try {
-                val savedName = withContext(Dispatchers.IO) { saveToDeviceIo(context, file) }
-                _state.value = _state.value.copy(snackbar = UiMessage("Saved $savedName"))
-            } catch (_: CancellationException) {
-                // user cancelled; nothing to say
-            } catch (e: Exception) {
-                _state.value = _state.value.copy(snackbar = (e.message ?: "Download failed").toMessage())
-            } finally {
-                downloadJobs.remove(key)
-                clearDownloading(file.path)
-            }
-        }
-        downloadJobs[key] = job
-    }
-
-    private suspend fun saveToDeviceIo(context: Context, file: FileObject): String {
-        val archive = file.isFolder
-        val url = repo.downloadUrl(file.path, archive = archive)
-        val displayName = if (archive) "${file.name}.zip" else file.name
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val resolver = context.contentResolver
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, displayName)
-                put(
-                    MediaStore.Downloads.MIME_TYPE,
-                    if (archive) "application/zip"
-                    else java.net.URLConnection.guessContentTypeFromName(displayName)
-                        ?: "application/octet-stream",
-                )
-                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Cloudreve")
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: throw ApiException(-1, "Could not create download")
-            try {
-                resolver.openOutputStream(uri)!!.use { out -> streamTo(url, out, file.path) }
-            } catch (e: Exception) {
-                resolver.delete(uri, null, null)
-                throw e
-            }
-            resolver.update(
-                uri,
-                ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
-                null, null,
-            )
-            return displayName
-        }
-        // API 28: no MediaStore Downloads collection; the app-specific external
-        // dir needs no permission and survives cache eviction.
-        val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-            ?: File(context.filesDir, "downloads")
-        var dest = File(dir, displayName)
-        var n = 1
-        while (dest.exists()) {
-            dest = File(dir, "${file.name} ($n)${if (archive) ".zip" else ""}")
-            n++
-        }
-        repo.downloadToFile(url, dest) { done, total ->
-            setDownloading(file.path, if (total > 0) done.toFloat() / total else null)
-        }
-        return dest.name
-    }
-
-    /** Streams a download [url] into [out] with throttled progress for [path]. */
-    private suspend fun streamTo(url: String, out: OutputStream, path: String) {
-        val resp = repo.download(url)
-        if (!resp.isSuccessful) throw ApiException(resp.code(), "Download failed: HTTP ${resp.code()}")
-        val body = resp.body() ?: throw ApiException(-1, "Empty download")
-        val total = body.contentLength()
-        var done = 0L
-        val buffer = ByteArray(256 * 1024)
-        body.byteStream().use { input ->
-            out.use { output ->
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    output.write(buffer, 0, read)
-                    done += read
-                    setDownloading(path, if (total > 0) done.toFloat() / total else null)
+    fun saveToDevice(context: Context, file: FileObject, forceRedownload: Boolean = false) {
+        val accountId = _state.value.activeAccountId
+        viewModelScope.launch {
+            if (!forceRedownload && !file.isFolder) {
+                val existing = resolveLocalCopy(context, file)
+                if (existing != null && !existing.isStale) {
+                    _state.value = _state.value.copy(
+                        snackbar = UiMessage(
+                            text = "${file.name} is already downloaded",
+                            actionLabel = "Open",
+                            action = { _state.value = _state.value.copy(pendingOpenLocal = existing) },
+                        ),
+                    )
+                    return@launch
                 }
             }
+            DownloadWorker.enqueueSave(
+                context = context,
+                accountId = accountId,
+                path = file.path,
+                fileId = file.id,
+                name = file.name,
+                size = file.size,
+                updatedAt = file.updatedAt,
+                archive = file.isFolder,
+                replaceExisting = forceRedownload,
+            )
+            _state.value = _state.value.copy(snackbar = UiMessage("Downloading ${file.name}"))
         }
     }
 
-    /** Signed inline URL for streaming a preview (image, video, audio). */
-    suspend fun previewUrl(file: FileObject): String = repo.contentUrl(file.path)
+    /** Returns a local File or content Uri when already saved and fresh, else a remote URL. */
+    suspend fun previewMediaModel(context: Context, file: FileObject): Any {
+        val local = resolveLocalCopy(context, file)
+        if (local != null && !local.isStale) {
+            if (local.file != null) return local.file
+            if (local.contentUri != null) return android.net.Uri.parse(local.contentUri)
+        }
+        return repo().contentUrl(file.path)
+    }
 
-    /** Local copy for renderers that need a file (PDF, text); downloads if missing. */
+    suspend fun previewUrl(file: FileObject): String = repo().contentUrl(file.path)
+
+    /** Local copy for PDF / Text preview; reuses remembered download or fetches & records it. */
     suspend fun localCopy(context: Context, file: FileObject, onProgress: (Float?) -> Unit): File {
-        val dest = cacheFileFor(context, file)
-        if (dest.exists() && dest.length() == file.size) return dest
-        val url = repo.downloadUrl(file.path)
-        repo.downloadToFile(url, dest) { done, total -> onProgress(if (total > 0) done.toFloat() / total else null) }
+        val local = resolveLocalCopy(context, file)
+        if (local != null && !local.isStale) {
+            if (local.file != null) return local.file
+            if (local.contentUri != null) {
+                val copied = withContext(Dispatchers.IO) {
+                    val dest = persistentFileFor(context, _state.value.activeAccountId, file)
+                    dest.parentFile?.mkdirs()
+                    context.contentResolver.openInputStream(android.net.Uri.parse(local.contentUri))?.use { input ->
+                        dest.outputStream().use { out -> input.copyTo(out) }
+                    }
+                    if (dest.isFile && dest.length() > 0L) dest else null
+                }
+                if (copied != null) return copied
+            }
+        }
+        val accountId = _state.value.activeAccountId
+        val dest = persistentFileFor(context, accountId, file)
+        val url = repo().downloadUrl(file.path)
+        repo().downloadToFile(url, dest) { done, total -> onProgress(if (total > 0) done.toFloat() / total else null) }
+        downloadStore?.put(
+            DownloadedEntry(
+                accountId = accountId,
+                path = file.path,
+                fileId = file.id,
+                name = file.name,
+                size = dest.length().takeIf { it > 0L } ?: file.size,
+                remoteUpdatedAt = file.updatedAt,
+                localPath = dest.absolutePath,
+                mimeType = URLConnection.guessContentTypeFromName(file.name) ?: "application/octet-stream",
+                downloadedAt = System.currentTimeMillis(),
+                isArchive = false,
+            ),
+        )
         return dest
     }
 
-    /** Files of the folder on screen that open in the in-app viewer, in list order. */
     fun previewableSiblings(file: FileObject): List<FileObject> {
         val kind = FileKind.of(file)
         val gallery = kind == FileKind.IMAGE || kind == FileKind.VIDEO
@@ -735,7 +1011,6 @@ class FilesViewModel(
         }
     }
 
-    /** Picking the active key again flips the direction, like the Files app. */
     fun sortBy(by: SortBy) {
         val cur = _state.value.view.sort
         val next = if (cur.by == by) cur.copy(ascending = !cur.ascending)
@@ -752,7 +1027,6 @@ class FilesViewModel(
         )
     }
 
-    /** Select or clear a whole date group from its header control. */
     fun toggleGroup(files: List<FileObject>) {
         val paths = files.map { it.path }
         val cur = _state.value.selected
@@ -769,13 +1043,13 @@ class FilesViewModel(
 
     fun deleteSelected() = deletePaths(_state.value.selected.toList())
 
-    /** Move or copy [paths] into [dst]; the list refreshes and the cache for both folders is dropped. */
     fun moveTo(paths: List<String>, dst: String, copy: Boolean) {
         if (paths.isEmpty()) return
+        val accountId = _state.value.activeAccountId
         viewModelScope.launch {
-            runCatching { repo.move(paths, dst, copy) }
+            runCatching { repo().move(paths, dst, copy) }
                 .onSuccess {
-                    listingCache.remove(dst)
+                    listingCache.remove("$accountId|$dst")
                     val n = paths.size
                     val what = "$n item${if (n == 1) "" else "s"}"
                     val where = CrUri.displayName(dst)
@@ -789,17 +1063,12 @@ class FilesViewModel(
         }
     }
 
-    suspend fun listFolders(uri: String): List<FileObject> = repo.listFolders(uri)
+    suspend fun listFolders(uri: String): List<FileObject> = repo().listFolders(uri)
 
     // ---- search -----------------------------------------------------------
-    //
-    // Name search through the listing API's ?name= filter (case-folded), not
-    // the /file/search full-text endpoint: that one is off unless the admin
-    // enabled FTS, and answered "feature not enabled" on a stock server.
 
     private var searchJob: Job? = null
 
-    /** Opens search; scoped to the current folder when inside one, otherwise everywhere. */
     fun openSearch() {
         val s = _state.value
         val scope = if (!s.home && !s.virtual && !CrUri.isRoot(s.currentUri)) s.currentUri else null
@@ -816,7 +1085,6 @@ class FilesViewModel(
         runSearch()
     }
 
-    /** Called as the user types; results are fetched after a short pause. */
     fun search(query: String) {
         _state.value = _state.value.copy(searchQuery = query)
         runSearch(debounceMs = 300)
@@ -845,7 +1113,7 @@ class FilesViewModel(
         searchJob = viewModelScope.launch {
             if (debounceMs > 0) kotlinx.coroutines.delay(debounceMs)
             try {
-                val res = repo.list(uri, orderBy = "updated_at", orderDirection = "desc")
+                val res = repo().list(uri, orderBy = "updated_at", orderDirection = "desc")
                 _state.value = _state.value.copy(
                     searchLoading = false,
                     searchResults = res.files,
@@ -867,8 +1135,7 @@ class FilesViewModel(
         _state.value = s.copy(searchLoadingMore = true)
         viewModelScope.launch {
             try {
-                val res = repo.list(uri, pageToken = token, orderBy = "updated_at", orderDirection = "desc")
-                // A newer query replaced this one while the page was in flight.
+                val res = repo().list(uri, pageToken = token, orderBy = "updated_at", orderDirection = "desc")
                 if (searchUri() != uri) return@launch
                 _state.value = _state.value.copy(
                     searchLoadingMore = false,
@@ -901,13 +1168,13 @@ class FilesViewModel(
 
     fun mkdir(name: String) = mkdirIn(_state.value.currentUri, name)
 
-    /** Creates [name] under [parent]; refreshes if that is the folder on screen. */
     fun mkdirIn(parent: String, name: String) {
         if (name.isBlank()) return
+        val accountId = _state.value.activeAccountId
         viewModelScope.launch {
-            runCatching { repo.mkdir(CrUri.join(parent, name)) }
+            runCatching { repo().mkdir(CrUri.join(parent, name)) }
                 .onSuccess {
-                    listingCache.remove(parent)
+                    listingCache.remove("$accountId|$parent")
                     if (parent == _state.value.currentUri) refresh()
                 }
                 .onFailure { _state.value = _state.value.copy(snackbar = it.message.toMessage()) }
@@ -917,7 +1184,7 @@ class FilesViewModel(
     fun rename(file: FileObject, newName: String) {
         if (newName.isBlank() || newName == file.name) return
         viewModelScope.launch {
-            runCatching { repo.rename(file.path, newName) }
+            runCatching { repo().rename(file.path, newName) }
                 .onSuccess { refresh() }
                 .onFailure { _state.value = _state.value.copy(snackbar = it.message.toMessage()) }
         }
@@ -925,11 +1192,10 @@ class FilesViewModel(
 
     fun delete(file: FileObject) = deletePaths(listOf(file.path))
 
-    /** Moves to trash and offers Undo, which restores from the trash by origin path. */
     private fun deletePaths(paths: List<String>) {
         if (paths.isEmpty()) return
         viewModelScope.launch {
-            runCatching { repo.delete(paths) }
+            runCatching { repo().delete(paths) }
                 .onSuccess {
                     val n = paths.size
                     _state.value = _state.value.copy(
@@ -949,22 +1215,23 @@ class FilesViewModel(
         viewModelScope.launch {
             runCatching {
                 val wanted = originalPaths.toSet()
-                // The just-deleted items sit at the top of the trash; page
-                // through in case the trash already held more than one page.
                 val trashed = mutableListOf<String>()
                 var token: String? = null
                 var pages = 0
                 do {
-                    val page = repo.list(
-                        Category.TRASH.uri, pageToken = token,
-                        orderBy = "updated_at", orderDirection = "desc", pageSize = 200,
+                    val page = repo().list(
+                        Category.TRASH.uri,
+                        pageToken = token,
+                        orderBy = "updated_at",
+                        orderDirection = "desc",
+                        pageSize = 200,
                     )
                     trashed += page.files.filter { it.restoreUri in wanted }.map { it.path }
                     token = page.pagination.nextToken
                     pages++
                 } while (trashed.size < wanted.size && !token.isNullOrEmpty() && pages < UNDO_MAX_PAGES)
                 if (trashed.isEmpty()) error("Couldn't find the items in the trash")
-                repo.restore(trashed)
+                repo().restore(trashed)
             }
                 .onSuccess {
                     listingCache.clear()
@@ -975,58 +1242,55 @@ class FilesViewModel(
         }
     }
 
-    /** Saves the file under filesDir/offline and registers it as a favorite, with the tile showing progress. */
     fun toggleFavorite(context: Context, file: FileObject) {
         if (file.isFolder) return
-        val existing = _state.value.favorites.firstOrNull { it.path == file.path }
+        val accountId = _state.value.activeAccountId
+        val existing = _state.value.favorites.firstOrNull { CrUri.canonical(it.path) == CrUri.canonical(file.path) }
         if (existing != null) {
             removeFavorite(existing)
             return
         }
-        if (file.path in _state.value.downloading) return
-        setDownloading(file.path, null)
-        viewModelScope.launch {
-            runCatching {
-                val dir = File(context.filesDir, "offline").apply { mkdirs() }
-                val local = File(dir, "${file.path.hashCode()}_${file.name}")
-                val url = repo.downloadUrl(file.path)
-                repo.downloadToFile(url, local) { done, total ->
-                    setDownloading(file.path, if (total > 0) done.toFloat() / total else null)
-                }
-                favorites.put(
-                    FavoriteEntry(
-                        path = file.path,
-                        name = file.name,
-                        size = file.size,
-                        localFile = local.absolutePath,
-                        savedAt = System.currentTimeMillis(),
-                        remoteUpdatedAt = file.updatedAt,
-                    )
-                )
-            }
-                .onSuccess { _state.value = _state.value.copy(snackbar = UiMessage("${file.name} available offline")) }
-                .onFailure { _state.value = _state.value.copy(snackbar = it.message.toMessage()) }
-            clearDownloading(file.path)
-        }
+        DownloadWorker.enqueueKeepOffline(
+            context = context,
+            accountId = accountId,
+            path = file.path,
+            fileId = file.id,
+            name = file.name,
+            size = file.size,
+            updatedAt = file.updatedAt,
+        )
+        _state.value = _state.value.copy(snackbar = UiMessage("Saving ${file.name} offline"))
     }
 
-    /** Re-downloads a favorite to refresh its local copy. */
     fun refreshFavorite(context: Context, entry: FavoriteEntry) {
-        viewModelScope.launch {
-            runCatching {
-                val url = repo.downloadUrl(entry.path)
-                // .part-then-rename keeps the previous copy intact if this fails.
-                repo.downloadToFile(url, File(entry.localFile)) { _, _ -> }
-                favorites.put(entry.copy(savedAt = System.currentTimeMillis()))
-            }
-                .onFailure { _state.value = _state.value.copy(snackbar = it.message.toMessage()) }
-        }
+        DownloadWorker.enqueueKeepOffline(
+            context = context,
+            accountId = entry.accountId,
+            path = entry.path,
+            fileId = "",
+            name = entry.name,
+            size = entry.size,
+            updatedAt = entry.remoteUpdatedAt,
+            replaceExisting = true,
+        )
     }
 
     fun removeFavorite(entry: FavoriteEntry) {
         viewModelScope.launch {
-            File(entry.localFile).delete()
-            favorites.remove(entry.path)
+            withContext(Dispatchers.IO) { File(entry.localFile).delete() }
+            favorites.remove(entry.path, entry.accountId)
+        }
+    }
+
+    fun removeDownloadRecord(context: Context, entry: DownloadedEntry, deleteFile: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (deleteFile) {
+                if (entry.localPath.isNotBlank()) runCatching { File(entry.localPath).delete() }
+                if (entry.contentUri.isNotBlank()) {
+                    runCatching { context.contentResolver.delete(android.net.Uri.parse(entry.contentUri), null, null) }
+                }
+            }
+            downloadStore?.remove(entry.accountId, entry.path)
         }
     }
 
@@ -1035,13 +1299,12 @@ class FilesViewModel(
         password: String = "",
         expireSeconds: Int = 0,
         downloads: Int = 0,
-    ): String = repo.createShare(file.path, password = password, expireSeconds = expireSeconds, downloads = downloads)
+    ): String = repo().createShare(file.path, password = password, expireSeconds = expireSeconds, downloads = downloads)
 
-    /** Trash: put items back where they were. */
     fun restore(paths: List<String>) {
         if (paths.isEmpty()) return
         viewModelScope.launch {
-            runCatching { repo.restore(paths) }
+            runCatching { repo().restore(paths) }
                 .onSuccess {
                     listingCache.clear()
                     _state.value = _state.value.copy(
@@ -1054,11 +1317,10 @@ class FilesViewModel(
         }
     }
 
-    /** Trash: remove for good. */
     fun deleteForever(paths: List<String>) {
         if (paths.isEmpty()) return
         viewModelScope.launch {
-            runCatching { repo.delete(paths, permanently = true) }
+            runCatching { repo().delete(paths, permanently = true) }
                 .onSuccess {
                     _state.value = _state.value.copy(
                         selected = emptySet(),
@@ -1070,12 +1332,12 @@ class FilesViewModel(
         }
     }
 
-    /**
-     * Resolve thumbnail URLs for the first screenfuls in parallel right after
-     * a listing lands, so rows do not each pay a round trip as they scroll in.
-     */
     private fun prefetchThumbs(files: List<FileObject>) {
-        val wanted = files.filter { it.mayHaveThumbnail && !thumbCache.containsKey(it.id) && it.id !in noThumb }.take(PREFETCH_THUMBS)
+        val accountId = _state.value.activeAccountId
+        val wanted = files.filter {
+            val key = "$accountId|${it.id}"
+            it.mayHaveThumbnail && !thumbCache.containsKey(key) && key !in noThumb
+        }.take(PREFETCH_THUMBS)
         if (wanted.isEmpty()) return
         viewModelScope.launch {
             val gate = kotlinx.coroutines.sync.Semaphore(PREFETCH_PARALLELISM)
@@ -1086,13 +1348,14 @@ class FilesViewModel(
     }
 
     suspend fun thumbUrl(file: FileObject): String? {
-        if (!file.mayHaveThumbnail || file.id in noThumb) return null
-        thumbCache[file.id]?.let { (url, fetchedAt) ->
+        val key = "${_state.value.activeAccountId}|${file.id}"
+        if (!file.mayHaveThumbnail || key in noThumb) return null
+        thumbCache[key]?.let { (url, fetchedAt) ->
             if (System.currentTimeMillis() - fetchedAt < THUMB_TTL_MS) return url
         }
-        val url = repo.thumbUrl(file.path)
-        if (url == null) noThumb.add(file.id)
-        else thumbCache[file.id] = url to System.currentTimeMillis()
+        val url = repo().thumbUrl(file.path)
+        if (url == null) noThumb.add(key)
+        else thumbCache[key] = url to System.currentTimeMillis()
         return url
     }
 
@@ -1102,11 +1365,6 @@ class FilesViewModel(
 
     private fun String?.toMessage(): UiMessage? = this?.let { UiMessage(it) }
 
-    /**
-     * Folders always stay on top like the Files app. The server's name order is
-     * case-sensitive (uppercase first), which reads as random to people, so the
-     * name sort is redone here case-insensitively; size and date come as-is.
-     */
     private fun sortFiles(files: List<FileObject>): List<FileObject> {
         val sort = _state.value.view.sort
         val byType = compareByDescending<FileObject> { it.isFolder }

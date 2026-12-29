@@ -37,10 +37,11 @@ import org.cloudreve.android.ui.files.rememberThumbUrl
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ImagePreview(file: FileObject, viewModel: FilesViewModel, onTap: () -> Unit, onDismiss: () -> Unit = {}) {
+    val context = LocalContext.current
     val thumb = rememberThumbUrl(viewModel, file)
     var fullFailed by remember(file.id) { mutableStateOf(false) }
-    val fullUrl by produceState<String?>(initialValue = null, file.id) {
-        value = runCatching { viewModel.previewUrl(file) }.getOrNull()
+    val fullModel by produceState<Any?>(initialValue = null, file.id) {
+        value = runCatching { viewModel.previewMediaModel(context, file) }.getOrNull()
         fullFailed = value == null
     }
 
@@ -84,7 +85,7 @@ fun ImagePreview(file: FileObject, viewModel: FilesViewModel, onTap: () -> Unit,
             ),
         contentAlignment = Alignment.Center,
     ) {
-        val model = fullUrl ?: thumb
+        val model = fullModel ?: thumb
         if (model != null) {
             SubcomposeAsyncImage(
                 model = ImageRequest.Builder(LocalContext.current)

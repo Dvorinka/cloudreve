@@ -222,6 +222,12 @@ data class ShareCreateRequest(
 )
 
 @Serializable
+data class BasicSiteConfig(
+    @SerialName("instance_id") val instanceId: String = "",
+    val title: String = "",
+)
+
+@Serializable
 data class SiteConfig(
     val authn: Boolean = false,
     @SerialName("register_enabled") val registerEnabled: Boolean = false,

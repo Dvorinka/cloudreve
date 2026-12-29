@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
@@ -47,9 +48,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.cloudreve.android.api.FileObject
+import org.cloudreve.android.data.DownloadBadgeState
 import org.cloudreve.android.ui.files.FileKind
 import org.cloudreve.android.ui.files.FilesViewModel
 import org.cloudreve.android.ui.files.subtitleFor
+import org.cloudreve.android.ui.theme.CloudrevePalette
 import java.io.File
 
 /** Which viewer to use; anything else is handed to the system. */
@@ -83,9 +86,10 @@ fun PreviewScreen(
     files: List<FileObject>,
     startIndex: Int,
     viewModel: FilesViewModel,
+    downloadBadgeFor: (FileObject) -> DownloadBadgeState = { DownloadBadgeState.NONE },
     onClose: () -> Unit,
     onShare: (FileObject) -> Unit,
-    onDownload: (FileObject) -> Unit,
+    onDownload: (FileObject, Boolean) -> Unit,
     onOpenWith: (FileObject) -> Unit,
     onDelete: (FileObject) -> Unit,
 ) {
@@ -93,6 +97,8 @@ fun PreviewScreen(
     var chromeVisible by remember { mutableStateOf(true) }
     var menuOpen by remember { mutableStateOf(false) }
     val current = files[pager.currentPage]
+    val badge = downloadBadgeFor(current)
+    val isDownloaded = badge == DownloadBadgeState.DOWNLOADED || badge == DownloadBadgeState.OFFLINE
     val dark = previewKindOf(current).let { it == PreviewKind.IMAGE || it == PreviewKind.VIDEO }
 
     BackHandler(onBack = onClose)
@@ -134,6 +140,13 @@ fun PreviewScreen(
                     IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
                 },
                 actions = {
+                    IconButton(onClick = { onDownload(current, false) }) {
+                        Icon(
+                            if (isDownloaded) Icons.Default.DownloadDone else Icons.Default.Download,
+                            contentDescription = if (isDownloaded) "Downloaded" else "Download",
+                            tint = if (isDownloaded) CloudrevePalette.success() else if (dark) Color.White else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
                     IconButton(onClick = { onShare(current) }) { Icon(Icons.Default.Link, contentDescription = "Copy share link") }
                     Box {
                         IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
@@ -144,9 +157,9 @@ fun PreviewScreen(
                                 onClick = { menuOpen = false; onOpenWith(current) },
                             )
                             DropdownMenuItem(
-                                text = { Text("Download") },
+                                text = { Text(if (isDownloaded) "Download again" else "Download") },
                                 leadingIcon = { Icon(Icons.Default.Download, null) },
-                                onClick = { menuOpen = false; onDownload(current) },
+                                onClick = { menuOpen = false; onDownload(current, isDownloaded) },
                             )
                             DropdownMenuItem(
                                 text = { Text("Delete") },

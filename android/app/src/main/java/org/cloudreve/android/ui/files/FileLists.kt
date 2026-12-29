@@ -70,10 +70,11 @@ internal fun FileList(
                         thumbUrl = rememberThumbUrl(viewModel, file),
                         selecting = state.selecting,
                         selected = file.path in state.selected,
-                        downloadProgress = state.downloading[file.path],
-                        downloading = file.path in state.downloading,
+                        downloadProgress = state.downloadProgressFor(file.path),
+                        downloading = state.isDownloading(file.path),
+                        downloadBadge = state.downloadBadgeFor(file),
                         actions = actionsFor(file),
-                        subtitle = "${subtitleFor(file.size, file.updatedAt, file.isFolder)} • ${CrUri.parentDisplayName(file.path)}",
+                        subtitle = "${subtitleFor(file.size, file.updatedAt, file.isFolder)} - ${CrUri.parentDisplayName(file.path)}",
                     )
                 }
             }
@@ -86,11 +87,12 @@ internal fun FileList(
                 thumbUrl = rememberThumbUrl(viewModel, file),
                 selecting = state.selecting,
                 selected = file.path in state.selected,
-                downloadProgress = state.downloading[file.path],
-                downloading = file.path in state.downloading,
+                downloadProgress = state.downloadProgressFor(file.path),
+                downloading = state.isDownloading(file.path),
+                downloadBadge = state.downloadBadgeFor(file),
                 actions = actionsFor(file),
                 subtitle = if (state.inTrash) {
-                    "Deleted ${formatDate(file.updatedAt)} • from ${file.restoreUri?.let { CrUri.displayName(it) } ?: "unknown"}"
+                    "Deleted ${formatDate(file.updatedAt)} - from ${file.restoreUri?.let { CrUri.displayName(it) } ?: "unknown"}"
                 } else {
                     subtitleFor(file.size, file.updatedAt, file.isFolder)
                 },
@@ -128,8 +130,9 @@ internal fun FileGrid(
                 thumbUrl = rememberThumbUrl(viewModel, file),
                 selecting = state.selecting,
                 selected = file.path in state.selected,
-                downloadProgress = state.downloading[file.path],
-                downloading = file.path in state.downloading,
+                downloadProgress = state.downloadProgressFor(file.path),
+                downloading = state.isDownloading(file.path),
+                downloadBadge = state.downloadBadgeFor(file),
                 actions = actionsFor(file),
                 gallery = gallery,
             )

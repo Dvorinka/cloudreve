@@ -11,35 +11,36 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.LaunchedEffect
-import androidx.core.content.ContextCompat
-import com.google.android.play.core.appupdate.AppUpdateManagerFactory
-import com.google.android.play.core.appupdate.AppUpdateOptions
-import com.google.android.play.core.install.model.AppUpdateType
-import com.google.android.play.core.install.model.UpdateAvailability
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.google.android.play.core.appupdate.AppUpdateManagerFactory
+import com.google.android.play.core.appupdate.AppUpdateOptions
+import com.google.android.play.core.install.model.AppUpdateType
+import com.google.android.play.core.install.model.UpdateAvailability
 import kotlinx.coroutines.launch
 import org.cloudreve.android.api.RefreshTokenRequest
+import org.cloudreve.android.ui.files.AppTab
 import org.cloudreve.android.ui.files.FilesScreen
 import org.cloudreve.android.ui.files.FilesViewModel
 import org.cloudreve.android.ui.login.LoginScreen
@@ -47,6 +48,7 @@ import org.cloudreve.android.ui.login.LoginViewModel
 import org.cloudreve.android.ui.settings.SettingsScreen
 import org.cloudreve.android.ui.theme.CloudreveTheme
 import org.cloudreve.android.util.CrUri
+import org.cloudreve.android.work.TransferNotifications
 import org.cloudreve.android.work.UploadWorker
 
 class MainActivity : ComponentActivity() {
@@ -57,7 +59,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleShareIntent(intent)
+        handleIncomingIntent(intent)
         setContent { App() }
     }
 
@@ -66,9 +68,6 @@ class MainActivity : ComponentActivity() {
         checkForPlayUpdate()
     }
 
-    // Ask Play for an update; if one is available and this install came from
-    // Play, surface the in-app prompt once per version, then hand off to the
-    // official IMMEDIATE update sheet.
     private fun checkForPlayUpdate() {
         val manager = AppUpdateManagerFactory.create(this)
         manager.appUpdateInfo.addOnSuccessListener { info ->
@@ -96,11 +95,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleShareIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    // Share-sheet target + OAuth deep link.
-    private fun handleShareIntent(intent: Intent?) {
+    private fun handleIncomingIntent(intent: Intent?) {
+        intent?.getStringExtra(TransferNotifications.EXTRA_OPEN_TAB)?.let { tab ->
+            (application as CloudreveApp).openTabRequest.value = tab
+            intent.removeExtra(TransferNotifications.EXTRA_OPEN_TAB)
+        }
         if (intent?.action == Intent.ACTION_VIEW) {
             val data = intent.data
             if (data?.scheme == "cloudreve" && data.host == "mount") {
@@ -118,7 +120,7 @@ class MainActivity : ComponentActivity() {
         val uris = when (intent?.action) {
             Intent.ACTION_SEND -> listOfNotNull(
                 @Suppress("DEPRECATION")
-                intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM),
             )
             Intent.ACTION_SEND_MULTIPLE ->
                 @Suppress("DEPRECATION")
@@ -135,18 +137,22 @@ private class AppViewModelFactory(private val app: CloudreveApp) : ViewModelProv
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T = when {
         modelClass.isAssignableFrom(LoginViewModel::class.java) ->
-            LoginViewModel(app.sessionManager, app.apiClient) as T
+            LoginViewModel(app.sessionManager, app.apiClient, app.accountStore, app.endpointRouter) as T
         modelClass.isAssignableFrom(FilesViewModel::class.java) ->
             FilesViewModel(
-                app.fileRepository,
-                app.favoritesStore,
-                app.viewSettings,
-                androidx.work.WorkManager.getInstance(app),
-                app.backupStats,
-                app.cameraUploadSettings,
-                app.backupLedger,
+                defaultRepo = app.fileRepository,
+                favorites = app.favoritesStore,
+                viewSettings = app.viewSettings,
+                workManager = androidx.work.WorkManager.getInstance(app),
+                backupStats = app.backupStats,
+                cameraSettings = app.cameraUploadSettings,
+                backupLedger = app.backupLedger,
                 syncFolderSettings = app.syncFolderSettings,
                 sessionManager = app.sessionManager,
+                accountStore = app.accountStore,
+                endpointRouter = app.endpointRouter,
+                clientPool = app.clientPool,
+                downloadStore = app.downloadStore,
                 onSessionExpired = { app.sessionManager.clearSession() },
             ) as T
         else -> throw IllegalArgumentException("Unknown ViewModel ${modelClass.name}")
@@ -164,24 +170,29 @@ fun App() {
 
     val signOut: () -> Unit = {
         scope.launch {
+            val activeId = app.accountStore.activeAccountIdNow()
             runCatching {
                 app.apiClient.service()
                     .signOut(RefreshTokenRequest(app.sessionManager.refreshTokenNow()))
             }
-            app.sessionManager.clear()
+            if (activeId != null) {
+                app.clientPool.evict(activeId)
+                app.accountStore.removeAccount(activeId)
+            } else {
+                app.sessionManager.clear()
+            }
         }
     }
 
     CloudreveTheme {
-        // Android 13+ needs a runtime grant before sync/upload notifications
-        // can post; ask once the session is known to be signed in.
         val notifPermission = rememberLauncherForActivityResult(
-            ActivityResultContracts.RequestPermission()
+            ActivityResultContracts.RequestPermission(),
         ) { }
         LaunchedEffect(loggedIn) {
             if (loggedIn == true && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(
-                    context, Manifest.permission.POST_NOTIFICATIONS
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS,
                 ) != PackageManager.PERMISSION_GRANTED
             ) {
                 notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -207,7 +218,7 @@ fun App() {
             )
         }
         when (loggedIn) {
-            null -> Unit // session store still loading; keep frame empty
+            null -> Unit
             false -> NavHost(navController = nav, startDestination = "login") {
                 composable("login") {
                     LoginScreen(
@@ -217,41 +228,77 @@ fun App() {
                 }
             }
             true -> {
-                // Activity-scoped so Settings can drive the same files view
-                // (e.g. the backup card's "open folder").
                 val filesVm: FilesViewModel = viewModel(factory = factory)
                 NavHost(navController = nav, startDestination = "files") {
-                composable("files") {
-                    LaunchedEffect(Unit) {
-                        app.deepLink.collect { uri ->
-                            if (uri != null) {
-                                filesVm.openDeepLink(uri)
-                                app.deepLink.value = null
+                    composable("files") {
+                        LaunchedEffect(Unit) {
+                            app.deepLink.collect { uri ->
+                                if (uri != null) {
+                                    filesVm.openDeepLink(uri)
+                                    app.deepLink.value = null
+                                }
                             }
                         }
+                        LaunchedEffect(Unit) {
+                            app.openTabRequest.collect { tab ->
+                                if (tab != null) {
+                                    val target = when (tab) {
+                                        "files" -> AppTab.FILES
+                                        "offline" -> AppTab.OFFLINE
+                                        "activity" -> AppTab.ACTIVITY
+                                        else -> AppTab.HOME
+                                    }
+                                    filesVm.selectTab(target)
+                                    app.openTabRequest.value = null
+                                }
+                            }
+                        }
+                        FilesScreen(
+                            viewModel = filesVm,
+                            onOpenSettings = { nav.navigate("settings") },
+                            onAddAccount = { nav.navigate("add_account") },
+                        )
                     }
-                    FilesScreen(
-                        viewModel = filesVm,
-                        onOpenSettings = { nav.navigate("settings") },
-                    )
+                    composable(
+                        "settings",
+                        enterTransition = { slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(180)) },
+                        exitTransition = { fadeOut(tween(140)) },
+                        popEnterTransition = { fadeIn(tween(180)) },
+                        popExitTransition = { slideOutHorizontally(tween(200)) { it / 3 } + fadeOut(tween(140)) },
+                    ) {
+                        SettingsScreen(
+                            onBack = { nav.popBackStack() },
+                            onSignOut = signOut,
+                            onAddAccount = { nav.navigate("add_account") },
+                            onSwitchAccount = { id ->
+                                filesVm.switchAccount(id)
+                            },
+                            onOpenRemoteFolder = { uri ->
+                                nav.popBackStack("files", inclusive = false)
+                                filesVm.openFolder(uri)
+                            },
+                        )
+                    }
+                    composable(
+                        "add_account",
+                        enterTransition = { slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(180)) },
+                        exitTransition = { fadeOut(tween(140)) },
+                        popEnterTransition = { fadeIn(tween(180)) },
+                        popExitTransition = { slideOutHorizontally(tween(200)) { it / 3 } + fadeOut(tween(140)) },
+                    ) {
+                        val addVm: LoginViewModel = viewModel(key = "add_account", factory = factory)
+                        LaunchedEffect(Unit) { addVm.configureAddAccountMode(true) }
+                        LoginScreen(
+                            viewModel = addVm,
+                            addAccountMode = true,
+                            onBack = { nav.popBackStack() },
+                            onLoggedIn = {
+                                nav.popBackStack("files", inclusive = false)
+                                filesVm.selectTab(AppTab.HOME)
+                            },
+                        )
+                    }
                 }
-                composable(
-                    "settings",
-                    enterTransition = { slideInHorizontally(tween(260)) { it / 3 } + fadeIn(tween(200)) },
-                    exitTransition = { fadeOut(tween(160)) },
-                    popEnterTransition = { fadeIn(tween(200)) },
-                    popExitTransition = { slideOutHorizontally(tween(220)) { it / 3 } + fadeOut(tween(160)) },
-                ) {
-                    SettingsScreen(
-                        onBack = { nav.popBackStack() },
-                        onSignOut = signOut,
-                        onOpenRemoteFolder = { uri ->
-                            nav.popBackStack("files", inclusive = false)
-                            filesVm.openFolder(uri)
-                        },
-                    )
-                }
-            }
             }
         }
     }

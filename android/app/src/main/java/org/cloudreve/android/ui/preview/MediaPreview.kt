@@ -33,8 +33,15 @@ import org.cloudreve.android.ui.files.FilesViewModel
 @Composable
 fun MediaPreview(file: FileObject, viewModel: FilesViewModel, onTap: () -> Unit) {
     val context = LocalContext.current
-    val url by produceState<Result<String>?>(initialValue = null, file.id) {
-        value = runCatching { viewModel.previewUrl(file) }
+    val uriResult by produceState<Result<android.net.Uri>?>(initialValue = null, file.id) {
+        value = runCatching {
+            when (val model = viewModel.previewMediaModel(context, file)) {
+                is java.io.File -> android.net.Uri.fromFile(model)
+                is android.net.Uri -> model
+                is String -> android.net.Uri.parse(model)
+                else -> throw IllegalStateException("Unsupported media model")
+            }
+        }
     }
     var playerError by remember(file.id) { mutableStateOf<String?>(null) }
     val player = remember(file.id) {
@@ -49,23 +56,23 @@ fun MediaPreview(file: FileObject, viewModel: FilesViewModel, onTap: () -> Unit)
 
     DisposableEffect(player) { onDispose { player.release() } }
 
-    LaunchedEffect(url) {
-        val u = url?.getOrNull() ?: return@LaunchedEffect
+    LaunchedEffect(uriResult) {
+        val u = uriResult?.getOrNull() ?: return@LaunchedEffect
         player.setMediaItem(
             MediaItem.Builder()
                 .setUri(u)
                 .setMediaMetadata(MediaMetadata.Builder().setTitle(file.name).build())
-                .build()
+                .build(),
         )
         player.prepare()
         player.playWhenReady = true
     }
 
     Box(Modifier.fillMaxSize()) {
-        val failure = playerError ?: url?.exceptionOrNull()?.message
+        val failure = playerError ?: uriResult?.exceptionOrNull()?.message
         when {
             failure != null -> FullWidthError("Couldn't load the preview ($failure)")
-            url == null -> LoadingOverlay(null)
+            uriResult == null -> LoadingOverlay(null)
             else -> AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
