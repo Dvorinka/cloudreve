@@ -1,5 +1,6 @@
 use crate::drive::mounts::DriveConfig;
 use crate::inventory::{ConflictState, FileMetadata, TaskRecord};
+use cloudreve_api::RoutingMode;
 use crate::tasks::TaskProgress;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -192,6 +193,18 @@ pub struct DriveInfo {
     pub status: DriveInfoStatus,
     /// Capacity summary (None if not available)
     pub capacity: Option<CapacitySummary>,
+    /// Additional endpoints configured for this drive
+    pub alternate_urls: Vec<String>,
+    /// Endpoint routing mode
+    pub routing_mode: RoutingMode,
+    /// Optional per-drive accent color
+    pub accent_color: Option<String>,
+    /// Currently active endpoint URL
+    pub active_endpoint: Option<String>,
+    /// Active route kind: "lan" or "public"
+    pub route_kind: String,
+    /// RTT of the active endpoint in milliseconds
+    pub active_rtt_ms: Option<u64>,
 }
 
 /// Drive status for the settings UI

@@ -19,6 +19,10 @@ pub mod uploader;
 pub mod utils;
 
 // Re-export commonly used types
+pub use cloudreve_api::{
+    EndpointProbeResult, EndpointRouter, RouteState, RoutingMode, is_local_endpoint,
+    select_best_endpoint,
+};
 pub use cloudreve_api::models::acl::{AclEntry, AclSubject, AclUpsertService};
 pub use cloudreve_api::models::activity::{ActivityEvent, FileActivityResponse};
 pub use cloudreve_api::models::explorer::{FileResponse, ListResponse, Share};
