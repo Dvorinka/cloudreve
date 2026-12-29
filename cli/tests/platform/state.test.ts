@@ -92,6 +92,62 @@ it("validates configuration origins, shapes and credential policy", () => {
   ).toBe("native");
 });
 
+it("keeps legacy profiles valid and normalizes optional endpoint routing fields", () => {
+  const legacy = validateConfig({
+    version: 1,
+    profiles: {
+      p: { endpoint: "https://a.test/", credentialStore: "native" },
+    },
+  });
+
+  expect(legacy.profiles.p).toEqual({
+    endpoint: "https://a.test",
+    credentialStore: "native",
+  });
+
+  const routed = validateConfig({
+    version: 1,
+    profiles: {
+      p: {
+        endpoint: "https://a.test",
+        alternateEndpoints: [
+          "http://10.0.0.10:5212/",
+          "http://10.0.0.10:5212",
+          "https://a.test/",
+          "http://100.77.51.73:5212",
+        ],
+        routingMode: "prefer-local",
+        pinnedInstanceId: "inst-1",
+        credentialStore: "file",
+      },
+    },
+  });
+
+  expect(routed.profiles.p).toMatchObject({
+    endpoint: "https://a.test",
+    alternateEndpoints: ["http://10.0.0.10:5212", "http://100.77.51.73:5212"],
+    routingMode: "prefer-local",
+    pinnedInstanceId: "inst-1",
+  });
+
+  for (const bad of [
+    { routingMode: "fastest" },
+    { pinnedInstanceId: "" },
+    { alternateEndpoints: [""] },
+    { alternateEndpoints: ["not an origin"] },
+    { alternateEndpoints: Array.from({ length: 33 }, (_, i) => `http://10.0.0.${i + 1}:5212`) },
+  ]) {
+    expect(() =>
+      validateConfig({
+        version: 1,
+        profiles: {
+          p: { endpoint: "https://a.test", credentialStore: "file", ...bad },
+        },
+      }),
+    ).toThrow();
+  }
+});
+
 it("serializes short transactions without losing another update and releases after failure", async () => {
   const dir = await mkdtemp(join(tmpdir(), "cr-txn-"));
   const s = new State(dir, 60000);

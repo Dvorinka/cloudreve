@@ -291,6 +291,23 @@ export function createProgram(
     auth.profileRemove,
   );
 
+  bind(
+    profile
+      .command("endpoints <name> [alternates...]")
+      .description("Configure alternate endpoints, routing mode and instance pinning")
+      .addOption(
+        new Option("--routing-mode <mode>", "Endpoint routing mode").choices([
+          "auto",
+          "prefer-local",
+          "public-only",
+        ]),
+      )
+      .option("--pinned-instance-id <id>", "Require alternate endpoints to report this instance_id")
+      .option("--clear-pin", "Remove the pinned instance_id")
+      .option("--clear-alternates", "Remove all alternate endpoints"),
+    auth.profileEndpoints,
+  );
+
   const authentication = root.command("auth").description("Authenticate the selected profile");
 
   bind(
@@ -433,10 +450,9 @@ export function createProgram(
   );
 
   bind(
-    leaf("diagnostics", "Inspect sanitized runtime and account state without tokens").option(
-      "--online",
-      "Verify authenticated server access",
-    ),
+    leaf("diagnostics", "Inspect sanitized runtime and account state without tokens")
+      .option("--online", "Verify authenticated server access")
+      .option("--probe-endpoints", "Probe primary and alternate endpoints without credentials"),
     diagnostics,
   );
 

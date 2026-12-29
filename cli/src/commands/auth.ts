@@ -46,6 +46,86 @@ export async function profileAdd(c: Context) {
   return { profile: name };
 }
 
+export async function profileEndpoints(c: Context) {
+  const name = arg(c.inv, 0);
+  const profile = c.config.profiles[name];
+
+  if (!profile) {
+    throw new CliError("profile", "Unknown profile");
+  }
+
+  const alternates = c.inv.args.slice(1);
+  const clearAlternates = c.inv.flags["clear-alternates"] === true;
+  const modeFlag = c.inv.flags["routing-mode"];
+  const pinnedFlag = c.inv.flags["pinned-instance-id"];
+  const clearPin = c.inv.flags["clear-pin"] === true;
+
+  if (clearAlternates && alternates.length) {
+    throw new CliError("usage", "--clear-alternates cannot be combined with alternate endpoints");
+  }
+
+  if (clearPin && pinnedFlag !== undefined) {
+    throw new CliError("usage", "--clear-pin cannot be combined with --pinned-instance-id");
+  }
+
+  if (
+    modeFlag !== undefined &&
+    !["auto", "prefer-local", "public-only"].includes(String(modeFlag))
+  ) {
+    throw new CliError("usage", "Routing mode must be auto, prefer-local or public-only");
+  }
+
+  const pinned = pinnedFlag === undefined ? undefined : String(pinnedFlag).trim();
+
+  if (pinnedFlag !== undefined && !pinned) {
+    throw new CliError("usage", "--pinned-instance-id must not be empty");
+  }
+
+  await c.updateConfig((config) => {
+    const current = config.profiles[name];
+
+    if (!current) {
+      throw new CliError("profile", "Unknown profile");
+    }
+
+    if (clearAlternates) {
+      delete current.alternateEndpoints;
+    } else if (alternates.length) {
+      const normalized = [...new Set(alternates.map((item) => endpoint(item)))].filter(
+        (item) => item !== current.endpoint,
+      );
+
+      if (normalized.length) {
+        current.alternateEndpoints = normalized;
+      } else {
+        delete current.alternateEndpoints;
+      }
+    }
+
+    if (modeFlag !== undefined) {
+      current.routingMode = String(modeFlag) as "auto" | "prefer-local" | "public-only";
+    }
+
+    if (clearPin) {
+      delete current.pinnedInstanceId;
+    } else if (pinned !== undefined) {
+      current.pinnedInstanceId = pinned;
+    }
+
+    return config;
+  });
+
+  const saved = c.config.profiles[name]!;
+
+  return {
+    profile: name,
+    endpoint: saved.endpoint,
+    alternateEndpoints: saved.alternateEndpoints ?? [],
+    routingMode: saved.routingMode ?? "auto",
+    pinnedInstanceId: saved.pinnedInstanceId ?? null,
+  };
+}
+
 export async function profileUse(c: Context) {
   const name = arg(c.inv, 0);
 

@@ -48,6 +48,7 @@ const expected = [
   "mkdir",
   "mv",
   "profile add",
+  "profile endpoints",
   "profile list",
   "profile remove",
   "profile use",
@@ -157,7 +158,7 @@ const retired = [
   "viewer session",
 ] as const;
 
-it("exposes exactly the declared 85 command paths", () => {
+it("exposes exactly the declared 86 command paths", () => {
   expect(commandPaths().sort()).toEqual([...expected]);
 });
 

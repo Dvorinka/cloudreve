@@ -316,6 +316,27 @@ describe("human command presentation", () => {
     expect(renderHuman("edit", { changed: false })).toBe("No changes saved.\n");
     expect(renderHuman("auth status", {})).toContain("Signed out");
     expect(renderHuman("diagnostics", {})).toContain("Not checked");
+
+    expect(
+      renderHuman("diagnostics", {
+        profile: { name: "test", routingMode: "prefer-local" },
+        route: {
+          activeEndpoint: "http://10.0.0.10:5212",
+          pinnedInstanceId: "inst-1",
+          probes: [
+            {
+              endpoint: "http://10.0.0.10:5212",
+              isLocal: true,
+              reachable: true,
+              rttMs: 2,
+              instanceMatched: true,
+            },
+          ],
+        },
+      }),
+    ).toContain("http://10.0.0.10:5212");
+
+    expect(renderHuman("profile endpoints", { profile: "test" })).toContain("Endpoints updated.");
     expect(renderHuman("server info", { isPro: true })).toContain("Pro");
   });
 

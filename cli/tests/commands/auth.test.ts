@@ -1,6 +1,12 @@
 import { dispatch as auth, dispatch as profiles } from "../../src/main.js";
 import { expect, it, vi } from "vitest";
-import { secrets, authStatus, authSwitch, authLogout } from "../../src/commands/auth.js";
+import {
+  secrets,
+  authStatus,
+  authSwitch,
+  authLogout,
+  profileEndpoints,
+} from "../../src/commands/auth.js";
 import { context } from "./context.js";
 
 it("manages explicit connection profiles without backend calls", async () => {
@@ -35,6 +41,95 @@ it("manages explicit connection profiles without backend calls", async () => {
   x.raw.config.selected = "other";
   await profiles(x.c);
   expect(x.raw.config.selected).toBe("other");
+});
+
+it("manages alternate endpoints, routing mode and instance pinning for a profile", async () => {
+  const x = context([
+    "profile",
+    "endpoints",
+    "test",
+    "http://10.0.0.10:5212/",
+    "http://10.0.0.10:5212",
+    "https://example.test",
+    "http://100.77.51.73:5212",
+    "--routing-mode",
+    "prefer-local",
+    "--pinned-instance-id",
+    " inst-1 ",
+  ]);
+
+  expect(await profileEndpoints(x.c)).toEqual({
+    profile: "test",
+    endpoint: "https://example.test",
+    alternateEndpoints: ["http://10.0.0.10:5212", "http://100.77.51.73:5212"],
+    routingMode: "prefer-local",
+    pinnedInstanceId: "inst-1",
+  });
+
+  expect(x.raw.config.profiles.test).toMatchObject({
+    alternateEndpoints: ["http://10.0.0.10:5212", "http://100.77.51.73:5212"],
+    routingMode: "prefer-local",
+    pinnedInstanceId: "inst-1",
+  });
+
+  const view = context(["profile", "endpoints", "test"]);
+
+  view.raw.config.profiles.test = { ...x.raw.config.profiles.test } as never;
+
+  expect(await profileEndpoints(view.c)).toMatchObject({
+    routingMode: "prefer-local",
+    pinnedInstanceId: "inst-1",
+  });
+
+  const cleared = context(["profile", "endpoints", "test", "--clear-alternates", "--clear-pin"]);
+
+  cleared.raw.config.profiles.test = { ...x.raw.config.profiles.test } as never;
+
+  expect(await profileEndpoints(cleared.c)).toEqual({
+    profile: "test",
+    endpoint: "https://example.test",
+    alternateEndpoints: [],
+    routingMode: "prefer-local",
+    pinnedInstanceId: null,
+  });
+
+  expect(cleared.raw.config.profiles.test).not.toHaveProperty("alternateEndpoints");
+  expect(cleared.raw.config.profiles.test).not.toHaveProperty("pinnedInstanceId");
+
+  const onlyPrimary = context(["profile", "endpoints", "test", "https://example.test/"]);
+
+  expect(await profileEndpoints(onlyPrimary.c)).toMatchObject({ alternateEndpoints: [] });
+
+  const dispatched = context(["profile", "endpoints", "test", "--routing-mode", "auto"]);
+
+  await profiles(dispatched.c);
+  expect(dispatched.raw.config.profiles.test?.routingMode).toBe("auto");
+
+  await expect(profileEndpoints(context(["profile", "endpoints", "missing"]).c)).rejects.toThrow(
+    "Unknown profile",
+  );
+
+  for (const [flags, message] of [
+    [{ "clear-alternates": true }, "clear-alternates"],
+    [{ "clear-pin": true, "pinned-instance-id": "x" }, "clear-pin"],
+    [{ "routing-mode": "bad" }, "Routing mode"],
+    [{ "pinned-instance-id": "" }, "pinned-instance-id"],
+  ] as const) {
+    const invalid = context(["profile", "endpoints", "test"]);
+
+    Object.assign(invalid.c.inv.flags, flags);
+
+    if (flags["clear-alternates"]) {
+      invalid.c.inv.args.push("http://10.0.0.10:5212");
+    }
+
+    await expect(profileEndpoints(invalid.c)).rejects.toThrow(message);
+  }
+
+  const raced = context(["profile", "endpoints", "test", "--routing-mode", "auto"]);
+
+  raced.raw.updateConfig.mockImplementation(async (update: any) => update({ profiles: {} }));
+  await expect(profileEndpoints(raced.c)).rejects.toThrow("Unknown profile");
 });
 
 it("accepts only a JSON string map for secret stdin", async () => {

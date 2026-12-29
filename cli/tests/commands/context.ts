@@ -1,6 +1,7 @@
 import { CrUri } from "@cloudreve/sdk/files";
 import { vi } from "vitest";
 import type { Context } from "../../src/composition.js";
+import type { RouteResolution } from "../../src/platform/endpoint-router.js";
 import { parse } from "../../src/program.js";
 
 export function context(argv: string[] = []) {
@@ -213,7 +214,14 @@ export function context(argv: string[] = []) {
     }),
   };
 
-  const profile = {
+  const profile: {
+    endpoint: string;
+    credentialStore: string;
+    accountId: string;
+    routingMode?: "auto" | "prefer-local" | "public-only";
+    pinnedInstanceId?: string;
+    alternateEndpoints?: string[];
+  } = {
     endpoint: "https://example.test",
     credentialStore: "file",
     accountId: "a",
@@ -242,6 +250,19 @@ export function context(argv: string[] = []) {
     connection: () => profile,
     session: vi.fn(async () => b.session),
     ensureSupported: vi.fn(async () => ({ version: "4.18.0", isPro: false })),
+    endpointRoute: vi.fn(async (profileName = "test", _probe = false): Promise<RouteResolution> => {
+      const p = (c.config.profiles as Record<string, typeof profile>)[profileName] ?? profile;
+
+      return {
+        activeEndpoint: p.endpoint,
+        primary: p.endpoint,
+        routingMode: p.routingMode ?? "auto",
+        ...(p.pinnedInstanceId ? { pinnedInstanceId: p.pinnedInstanceId } : {}),
+        expectedInstanceId: "",
+        verifiedAlternates: [],
+        probes: [],
+      };
+    }),
     backend: vi.fn(() => b),
     publicBackend: vi.fn(() => publicClient),
     reader: () => (c.inv.flags.guest ? publicClient.files : b.files),

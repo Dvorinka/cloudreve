@@ -29,7 +29,8 @@ import {
   type Connection,
 } from "./platform/state.js";
 import { Credentials, accountKey } from "./platform/credentials.js";
-import { transport } from "./platform/transport.js";
+import { probeEndpoints } from "./platform/endpoint-router.js";
+import { createEndpointTransport, transport } from "./platform/transport.js";
 import * as bytes from "./platform/files.js";
 import * as localTree from "./platform/local-tree.js";
 import { SyncStore } from "./platform/sync.js";
@@ -143,23 +144,51 @@ export async function compose(
     return p;
   };
 
+  const endpointTransports = new WeakMap<Connection, ReturnType<typeof createEndpointTransport>>();
+
+  const baseTransport = (url: string, init?: RequestInit) => transport(url, init);
+
+  function endpointTransportFor(p: Connection) {
+    let entry = endpointTransports.get(p);
+
+    if (!entry) {
+      entry = createEndpointTransport(p, {
+        base: baseTransport,
+        probe: baseTransport,
+        signal,
+      });
+
+      endpointTransports.set(p, entry);
+    }
+
+    return entry;
+  }
+
+  function profileForRoute() {
+    return config.profiles[name] ?? pending;
+  }
+
   const versions = new Map<string, ReturnType<typeof validateServerVersion>>();
 
-  async function ensureSupported(feature?: "trash-empty", endpoint = connection().endpoint) {
-    let found = versions.get(endpoint);
+  async function ensureSupportedFor(p: Connection, feature?: "trash-empty") {
+    let found = versions.get(p.endpoint);
 
     if (!found) {
-      found = validateServerVersion(endpoint, (url, init) =>
-        transport(url, {
+      found = validateServerVersion(p.endpoint, (url, init) =>
+        endpointTransportFor(p).transport(url, {
           ...init,
           signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
         }),
       );
 
-      versions.set(endpoint, found);
+      versions.set(p.endpoint, found);
     }
 
     return requireServerVersion(await found, feature);
+  }
+
+  async function ensureSupported(feature?: "trash-empty") {
+    return ensureSupportedFor(connection(), feature);
   }
 
   const clients = new Map<string, Promise<CloudreveClient>>();
@@ -178,9 +207,9 @@ export async function compose(
       store: binding.store,
       exclusive: binding.exclusive,
       transport: async (url, init) => {
-        await ensureSupported(undefined, p.endpoint);
+        await ensureSupportedFor(p);
 
-        return transport(url, init);
+        return endpointTransportFor(p).transport(url, init);
       },
       timeoutMs: 30000,
     });
@@ -228,11 +257,13 @@ export async function compose(
   let publicClient: PublicClient | undefined;
 
   const publicBackend = async () => {
-    await ensureSupported();
+    const p = connection();
+
+    await ensureSupportedFor(p);
 
     return (publicClient ??= createPublicClient({
-      endpoint: connection().endpoint,
-      transport,
+      endpoint: p.endpoint,
+      transport: endpointTransportFor(p).transport,
       signal,
     }));
   };
@@ -427,8 +458,30 @@ export async function compose(
       platform: process.platform,
       arch: process.arch,
     }),
-    transport,
-    auth: (p: Pick<Connection, "endpoint">) => new Authentication(p.endpoint, transport, signal),
+    transport: (url: string, init?: RequestInit) => {
+      const p = profileForRoute();
+
+      return p ? endpointTransportFor(p).transport(url, init) : baseTransport(url, init);
+    },
+    endpointRoute: async (profileName = name, probe = false) => {
+      const p = config.profiles[profileName];
+
+      if (!p) {
+        throw new CliError("profile", "Unknown profile");
+      }
+
+      return probe
+        ? probeEndpoints(p, { signal, transport: baseTransport })
+        : endpointTransportFor(p).router.resolve();
+    },
+    auth: (p: Pick<Connection, "endpoint">) => {
+      const profile = profileForRoute();
+
+      const routed =
+        profile?.endpoint === p.endpoint ? endpointTransportFor(profile).transport : baseTransport;
+
+      return new Authentication(p.endpoint, routed, signal);
+    },
     updateConfig,
     signIn,
     signInOAuth,
