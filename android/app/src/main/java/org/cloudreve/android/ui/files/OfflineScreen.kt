@@ -47,7 +47,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material3.Text
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -106,6 +108,7 @@ fun OfflineScreen(
     downloads: List<DownloadedEntry> = emptyList(),
     accounts: List<DriveAccount> = emptyList(),
     showBack: Boolean = true,
+    onOpenMenu: (() -> Unit)? = null,
     onBack: () -> Unit,
     onOpenFavorite: (FavoriteEntry) -> Unit,
     onOpenDownload: (DownloadedEntry) -> Unit = {},
@@ -193,6 +196,10 @@ fun OfflineScreen(
                         if (showBack) {
                             IconButton(onClick = onBack) {
                                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                            }
+                        } else if (onOpenMenu != null) {
+                            IconButton(onClick = onOpenMenu) {
+                                Icon(Icons.Rounded.Menu, contentDescription = "Open menu")
                             }
                         }
                     },

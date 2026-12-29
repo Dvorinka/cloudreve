@@ -113,13 +113,13 @@ internal fun FileGrid(
 ) {
     val gallery = state.category?.gallery == true
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = if (gallery) 118.dp else 110.dp),
+        columns = GridCells.Adaptive(minSize = if (gallery) 118.dp else 152.dp),
         state = gridState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = if (gallery) PaddingValues(start = 3.dp, end = 3.dp, top = 3.dp, bottom = 88.dp)
-        else PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 88.dp),
-        horizontalArrangement = Arrangement.spacedBy(if (gallery) 3.dp else 4.dp),
-        verticalArrangement = Arrangement.spacedBy(if (gallery) 3.dp else 4.dp),
+        else PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 88.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (gallery) 3.dp else 8.dp),
+        verticalArrangement = Arrangement.spacedBy(if (gallery) 3.dp else 8.dp),
     ) {
         if (state.uploadsHere.isNotEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }, key = "uploads") { UploadsCard(state.uploadsHere, viewModel::cancelUpload) }

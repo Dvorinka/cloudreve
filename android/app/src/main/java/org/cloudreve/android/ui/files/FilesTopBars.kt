@@ -138,7 +138,6 @@ internal fun FolderTopBar(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        activeRoute?.let { RouteBadge(it) }
                         Icon(
                             Icons.Default.KeyboardArrowDown,
                             contentDescription = "Switch drive",
@@ -277,6 +276,7 @@ internal fun FolderTopBar(
 internal fun BreadcrumbBar(
     currentUri: String,
     category: Category?,
+    activeRoute: RouteState? = null,
     onNavigate: (String) -> Unit,
     onMyFiles: () -> Unit,
 ) {
@@ -297,38 +297,28 @@ internal fun BreadcrumbBar(
     Row(
         Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        val rootActive = category == null && segments.isEmpty()
-        Text(
-            CrUri.ROOT_LABEL,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = if (rootActive) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (rootActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .clickable(onClick = onMyFiles)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-        )
-        if (category != null) {
-            Icon(
-                Icons.Default.ChevronRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp),
-            )
+        Row(
+            Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val rootActive = category == null && segments.isEmpty()
             Text(
-                category.label,
+                CrUri.ROOT_LABEL,
                 style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                fontWeight = if (rootActive) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (rootActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onMyFiles)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
             )
-        } else {
-            segments.forEachIndexed { idx, (label, uri) ->
-                val isLast = idx == segments.lastIndex
+            if (category != null) {
                 Icon(
                     Icons.Default.ChevronRight,
                     contentDescription = null,
@@ -336,19 +326,37 @@ internal fun BreadcrumbBar(
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
-                    label,
+                    category.label,
                     style = MaterialTheme.typography.labelLarge,
-                    fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (isLast) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable(enabled = !isLast) { onNavigate(uri) }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                 )
+            } else {
+                segments.forEachIndexed { idx, (label, uri) ->
+                    val isLast = idx == segments.lastIndex
+                    Icon(
+                        Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isLast) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = !isLast) { onNavigate(uri) }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                }
             }
         }
+        activeRoute?.let { RouteBadge(it) }
     }
 }
 

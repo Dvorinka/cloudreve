@@ -118,6 +118,7 @@ class CloudreveApp : Application(), ImageLoaderFactory {
                     .build()
             }
             .respectCacheHeaders(false)
+            .networkObserverEnabled(false)
             .crossfade(true)
             .build()
 }

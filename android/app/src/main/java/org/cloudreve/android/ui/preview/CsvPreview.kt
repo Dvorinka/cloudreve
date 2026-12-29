@@ -5,9 +5,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -154,6 +157,7 @@ fun CsvPreview(file: FileObject, viewModel: FilesViewModel) {
                 Row(
                     Modifier
                         .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
                         .horizontalScroll(hScroll)
                         .background(bg),
                 ) {
@@ -165,6 +169,7 @@ fun CsvPreview(file: FileObject, viewModel: FilesViewModel) {
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .width(136.dp)
+                                .fillMaxHeight()
                                 .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
                                 .padding(horizontal = 10.dp, vertical = 7.dp),
                         )

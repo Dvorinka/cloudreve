@@ -538,6 +538,7 @@ fun FilesScreen(
                             downloads = state.allDownloads,
                             accounts = state.accounts,
                             showBack = false,
+                            onOpenMenu = openDrawer,
                             onBack = { viewModel.selectTab(AppTab.FILES) },
                             onOpenFavorite = { entry -> openWithSystem(context, File(entry.localFile), null, null) },
                             onOpenDownload = { entry ->
@@ -611,6 +612,7 @@ fun FilesScreen(
                                     BreadcrumbBar(
                                         currentUri = state.currentUri,
                                         category = state.category,
+                                        activeRoute = state.activeRoute,
                                         onNavigate = { uri -> viewModel.openFolder(uri) },
                                         onMyFiles = { viewModel.openMyFiles() },
                                     )
@@ -1168,6 +1170,8 @@ private fun AllDrivesOverview(
                             progress = { fraction },
                             color = accent,
                             trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            gapSize = 0.dp,
+                            drawStopIndicator = {},
                             modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
                         )
                         Text(

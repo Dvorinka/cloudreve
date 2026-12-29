@@ -380,7 +380,7 @@ class EndpointRouter(
                 accountId = account.id,
                 primaryUrl = account.primaryUrl,
                 activeUrl = chosen,
-                isLocalActive = chosen != account.primaryUrl && isLocalEndpoint(chosen),
+                isLocalActive = isLocalEndpoint(chosen),
                 activeRttMs = chosenProbe?.rttMs,
                 activeThroughputBps = chosenProbe?.throughputBps,
                 probes = validated,
@@ -489,7 +489,7 @@ class EndpointRouter(
         _routes.value = _routes.value + (
             accountId to current.copy(
                 activeUrl = fallback,
-                isLocalActive = fallback != current.primaryUrl && isLocalEndpoint(fallback),
+                isLocalActive = isLocalEndpoint(fallback),
                 activeRttMs = fallbackProbe?.rttMs,
                 activeThroughputBps = fallbackProbe?.throughputBps,
                 probes = updatedProbes,

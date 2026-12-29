@@ -356,7 +356,7 @@ private fun DrawerItem(
         },
         shape = RoundedCornerShape(12.dp),
         colors = drawerItemColors(),
-        modifier = Modifier.padding(horizontal = 12.dp, vertical = 1.dp),
+        modifier = Modifier.height(44.dp).padding(horizontal = 12.dp, vertical = 1.dp),
     )
 }
 
@@ -411,6 +411,8 @@ private fun StorageSummaryCard(
                     progress = { fraction },
                     color = accent,
                     trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    gapSize = 0.dp,
+                    drawStopIndicator = {},
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(6.dp)

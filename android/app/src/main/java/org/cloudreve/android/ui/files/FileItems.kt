@@ -374,7 +374,7 @@ fun FileGridItem(
                 size = null,
                 modifier = Modifier.fillMaxSize(),
                 corner = if (gallery) 6.dp else 10.dp,
-                iconSize = 40.dp,
+                iconSize = if (gallery) 40.dp else 36.dp,
                 downloading = downloading,
                 downloadProgress = downloadProgress,
                 downloadBadge = downloadBadge,
@@ -409,6 +409,7 @@ fun FileGridItem(
             Text(
                 file.name,
                 style = MaterialTheme.typography.bodyMedium,
+                minLines = 2,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -465,7 +466,12 @@ private fun SelectionMark(selected: Boolean, fileName: String, modifier: Modifie
 @Composable
 private fun FileMenuButton(actions: FileActions, compact: Boolean = false, label: String = "More") {
     val onMore = actions.onMore ?: return
-    IconButton(onClick = onMore, modifier = if (compact) Modifier.size(34.dp) else Modifier) {
-        Icon(Icons.Default.MoreVert, contentDescription = label, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    IconButton(onClick = onMore, modifier = if (compact) Modifier.size(28.dp) else Modifier) {
+        Icon(
+            Icons.Default.MoreVert,
+            contentDescription = label,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = if (compact) Modifier.size(18.dp) else Modifier,
+        )
     }
 }

@@ -516,6 +516,8 @@ fun SettingsScreen(
                             Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                                 LinearProgressIndicator(
                                     progress = { pct / 100f },
+                                    gapSize = 0.dp,
+                                    drawStopIndicator = {},
                                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp)),
                                 )
                                 Text(
@@ -762,7 +764,7 @@ private fun EndpointEditorDialog(
                                     )
                                     Column(Modifier.weight(1f)) {
                                         Text(
-                                            hostLabel(p.url) + if (isSelected) " (active)" else "",
+                                            endpointDisplayLabel(p.url) + if (isSelected) " (active)" else "",
                                             style = MaterialTheme.typography.labelMedium,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -805,6 +807,14 @@ private fun EndpointEditorDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+private fun endpointDisplayLabel(url: String): String {
+    val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return hostLabel(url)
+    val host = uri.host ?: return hostLabel(url)
+    val showPort = uri.port > 0 && !(uri.scheme.equals("https", true) && uri.port == 443) &&
+        !(uri.scheme.equals("http", true) && uri.port == 80)
+    return if (showPort) "$host:${uri.port}" else host
 }
 
 @Composable

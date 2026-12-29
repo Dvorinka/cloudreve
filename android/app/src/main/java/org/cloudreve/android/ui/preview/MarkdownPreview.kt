@@ -387,7 +387,7 @@ fun MarkdownPreview(
                                         Text(
                                             highlightCode(block.code, block.language, darkTheme),
                                             fontFamily = FontFamily.Monospace,
-                                            style = MaterialTheme.typography.bodySmall,
+                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
                                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                                         )
                                     }
