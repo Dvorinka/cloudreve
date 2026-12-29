@@ -17,6 +17,8 @@ pub struct ListFileService {
     pub order_direction: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_page_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefer_view: Option<bool>,
 }
 
 /// File type constants
@@ -238,6 +240,8 @@ pub struct ListResponse {
     pub storage_policy: Option<StoragePolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<ExplorerView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view_sync: Option<bool>,
 }
 
 /// Navigator properties
@@ -264,6 +268,28 @@ pub struct ExplorerView {
     pub thumbnail: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gallery_width: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub columns: Option<Vec<ListViewColumn>>,
+}
+
+/// List view column setting
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ListViewColumn {
+    #[serde(rename = "type")]
+    pub column_type: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub props: Option<ColumnTypeProps>,
+}
+
+/// Extra metadata binding for a list view column
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ColumnTypeProps {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_props_id: Option<String>,
 }
 
 /// File thumbnail response
@@ -597,7 +623,35 @@ pub enum FileEvent {
 
 #[cfg(test)]
 mod tests {
-    use super::FileThumbResponse;
+    use super::{ExplorerView, FileThumbResponse, ListFileService};
+
+    #[test]
+    fn synced_view_columns_and_prefer_view_round_trip() {
+        let view: ExplorerView = serde_json::from_str(
+            r#"{"page_size":120,"order":"size","order_direction":"desc","view":"gallery","gallery_width":220,"columns":[{"type":1,"props":{"metadata_key":"tag:Project"}}]}"#,
+        )
+        .expect("synced view with columns must deserialize");
+        assert_eq!(view.page_size, 120);
+        assert_eq!(view.order.as_deref(), Some("size"));
+        let column = &view.columns.expect("columns must deserialize")[0];
+        assert_eq!(column.column_type, 1);
+        assert_eq!(
+            column.props.as_ref().and_then(|props| props.metadata_key.as_deref()),
+            Some("tag:Project")
+        );
+
+        let service = ListFileService {
+            uri: "cloudreve://my/docs".into(),
+            page: None,
+            page_size: Some(100),
+            order_by: None,
+            order_direction: None,
+            next_page_token: None,
+            prefer_view: Some(true),
+        };
+        let encoded = serde_json::to_string(&service).expect("list service must serialize");
+        assert!(encoded.contains("\"prefer_view\":true"));
+    }
 
     #[test]
     fn thumb_response_without_obfuscated_field_deserializes() {

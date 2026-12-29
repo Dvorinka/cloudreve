@@ -2730,7 +2730,7 @@ export function sendPatchViewSync(args: PatchViewSyncService): ThunkResponse<voi
   return async (dispatch, _getState) => {
     return await dispatch(
       send(
-        `/file/view`,
+        "fields" in args ? "/file/view/fields" : "/file/view",
         { method: "PATCH", data: args },
         {
           ...defaultOpts,

@@ -487,6 +487,15 @@ func DeleteVersion(c *gin.Context) {
 	c.JSON(200, serializer.Response{})
 }
 
+// PatchViewFields updates only the supplied folder preferences.
+func PatchViewFields(c *gin.Context) {
+	service := ParametersFromContext[*explorer.PatchViewFieldsService](c, explorer.PatchViewParameterCtx{})
+	if respondErr(c, service.Patch(c)) {
+		return
+	}
+	c.JSON(200, serializer.Response{})
+}
+
 func PatchView(c *gin.Context) {
 	service := ParametersFromContext[*explorer.PatchViewService](c, explorer.PatchViewParameterCtx{})
 	err := service.Patch(c)

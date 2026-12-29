@@ -17,6 +17,7 @@ import org.cloudreve.android.api.AccountClientPool
 import org.cloudreve.android.api.ArchivedEntry
 import org.cloudreve.android.api.CapacityResponse
 import org.cloudreve.android.api.FileObject
+import org.cloudreve.android.api.FolderView
 import org.cloudreve.android.api.ShareItem
 import org.cloudreve.android.api.TaskItem
 import org.cloudreve.android.data.AccountStore
@@ -34,6 +35,7 @@ import org.cloudreve.android.data.SessionManager
 import org.cloudreve.android.data.SortBy
 import org.cloudreve.android.data.SortOrder
 import org.cloudreve.android.data.SyncFolderSettings
+import org.cloudreve.android.data.preferences
 import org.cloudreve.android.data.ViewMode
 import org.cloudreve.android.data.ViewPrefs
 import org.cloudreve.android.data.ViewSettings
@@ -103,7 +105,9 @@ data class FilesUiState(
     val nextToken: String? = null,
     val error: String? = null,
     val snackbar: UiMessage? = null,
-    val view: ViewPrefs = ViewPrefs(),
+    val localView: ViewPrefs = ViewPrefs(),
+    val folderView: ViewPrefs? = null,
+    val savingView: Boolean = false,
     val selected: Set<String> = emptySet(),
     val uploads: List<UploadStatus> = emptyList(),
     val activeDownloads: List<DownloadStatus> = emptyList(),
@@ -135,6 +139,9 @@ data class FilesUiState(
     val pendingOpen: FileObject? = null,
     val pendingOpenLocal: LocalCopy? = null,
 ) {
+    val view: ViewPrefs get() = folderView ?: localView
+    val canChangeView: Boolean get() = !loading && !revalidating && !savingView && error == null
+
     val activeAccount: DriveAccount?
         get() = accounts.firstOrNull { it.id == activeAccountId } ?: accounts.firstOrNull()
 
@@ -241,7 +248,13 @@ class FilesViewModel(
     private val announcedUploads = HashSet<UUID>()
     private val announcedDownloads = HashSet<UUID>()
     private val listingCache = HashMap<String, Listing>()
-    private data class Listing(val files: List<FileObject>, val nextToken: String?, val sortKey: SortOrder)
+    private var listingGeneration = 0L
+    private data class Listing(
+        val files: List<FileObject>,
+        val nextToken: String?,
+        val sortKey: SortOrder,
+        val folderView: ViewPrefs?,
+    )
 
     private fun repo(): FileRepository {
         val pool = clientPool ?: return defaultRepo
@@ -285,9 +298,9 @@ class FilesViewModel(
         viewModelScope.launch {
             var first = true
             viewSettings.prefs.collect { prefs ->
-                val sortChanged = prefs.sort != _state.value.view.sort
-                _state.value = _state.value.copy(view = prefs)
-                if (first || sortChanged) refresh()
+                val current = _state.value
+                _state.value = current.copy(localView = prefs)
+                if (first || (current.folderView == null && prefs.sort != current.localView.sort)) refresh()
                 first = false
             }
         }
@@ -355,6 +368,7 @@ class FilesViewModel(
         noThumb.clear()
         _state.value = _state.value.copy(
             currentUri = CrUri.MY_PREFIX,
+            folderView = null,
             files = emptyList(),
             recent = emptyList(),
             shares = emptyList(),
@@ -431,8 +445,10 @@ class FilesViewModel(
         val uri = request.currentUri
         val accountId = request.activeAccountId
         val cacheKey = "$accountId|$uri"
-        val cached = listingCache[cacheKey]?.takeIf { it.sortKey == request.view.sort }
-        _state.value = _state.value.copy(
+        val generation = ++listingGeneration
+        val cached = listingCache[cacheKey]?.takeIf { it.folderView != null || it.sortKey == request.localView.sort }
+        _state.value = request.copy(
+            folderView = cached?.folderView,
             loading = cached == null,
             revalidating = cached != null,
             error = null,
@@ -444,12 +460,15 @@ class FilesViewModel(
         viewModelScope.launch {
             withContext(Dispatchers.IO) { downloadStore?.pruneMissing() }
             try {
-                if (!isCurrentListing(request)) return@launch
+                if (!isCurrentListing(request, generation)) return@launch
                 val res = list(uri)
-                if (!isCurrentListing(request)) return@launch
-                val files = sortFiles(res.files)
-                listingCache[cacheKey] = Listing(files, res.pagination.nextToken, _state.value.view.sort)
+                if (!isCurrentListing(request, generation)) return@launch
+                val folderView = res.view?.takeIf { res.viewSync && !request.virtual }?.preferences()
+                val sort = (folderView ?: request.localView).sort
+                val files = sortFiles(res.files, sort)
+                listingCache[cacheKey] = Listing(files, res.pagination.nextToken, sort, folderView)
                 _state.value = _state.value.copy(
+                    folderView = folderView,
                     loading = false,
                     revalidating = false,
                     files = files,
@@ -457,7 +476,7 @@ class FilesViewModel(
                 )
                 prefetchThumbs(files)
             } catch (e: Exception) {
-                if (!isCurrentListing(request)) return@launch
+                if (!isCurrentListing(request, generation)) return@launch
                 if (!handleSessionExpiry(e)) {
                     _state.value = _state.value.copy(
                         loading = false,
@@ -475,42 +494,46 @@ class FilesViewModel(
         val token = s.nextToken ?: return
         val uri = s.currentUri
         val accountId = s.activeAccountId
-        if (s.loadingMore) return
+        if (s.loadingMore || s.revalidating || s.savingView) return
+        val generation = listingGeneration
         _state.value = s.copy(loadingMore = true)
         viewModelScope.launch {
             try {
                 val res = list(uri, token)
-                if (!isCurrentListing(s)) return@launch
+                if (!isCurrentListing(s, generation)) return@launch
                 val files = sortFiles(_state.value.files + res.files)
-                listingCache["$accountId|$uri"] = Listing(files, res.pagination.nextToken, _state.value.view.sort)
+                listingCache["$accountId|$uri"] = Listing(files, res.pagination.nextToken, s.view.sort, s.folderView)
                 _state.value = _state.value.copy(
                     loadingMore = false,
                     files = files,
                     nextToken = res.pagination.nextToken,
                 )
             } catch (e: Exception) {
-                if (isCurrentListing(s)) {
+                if (isCurrentListing(s, generation)) {
                     _state.value = _state.value.copy(loadingMore = false, snackbar = (e.message).toMessage())
                 }
             }
         }
     }
 
-    private fun isCurrentListing(request: FilesUiState): Boolean {
+    private fun isCurrentListing(request: FilesUiState, generation: Long): Boolean {
         val current = _state.value
-        return current.activeAccountId == request.activeAccountId &&
-            current.currentUri == request.currentUri && current.view.sort == request.view.sort
+        return generation == listingGeneration && current.activeAccountId == request.activeAccountId &&
+            current.currentUri == request.currentUri
     }
 
     private suspend fun list(uri: String, token: String? = null) =
         if (Category.fromUri(uri) != null) {
             repo().list(uri, pageToken = token, orderBy = "updated_at", orderDirection = "desc")
         } else {
+            // Pin subsequent pages to the first page's order, even if another device edits the view.
+            val sort = if (token == null) _state.value.localView.sort else _state.value.view.sort
             repo().list(
                 uri,
                 pageToken = token,
-                orderBy = _state.value.view.sort.by.apiName,
-                orderDirection = _state.value.view.sort.apiDirection,
+                orderBy = sort.by.apiName,
+                orderDirection = sort.apiDirection,
+                preferView = token == null,
             )
         }
 
@@ -1018,6 +1041,7 @@ class FilesViewModel(
     fun toggleViewMode() {
         val s = _state.value
         val next = if (s.effectiveMode == ViewMode.LIST) ViewMode.GRID else ViewMode.LIST
+        if (s.folderView != null) return saveFolderView(FolderView(view = next.name.lowercase()))
         viewModelScope.launch {
             if (s.category?.gallery == true) viewSettings.setGalleryMode(next) else viewSettings.setMode(next)
         }
@@ -1027,7 +1051,37 @@ class FilesViewModel(
         val cur = _state.value.view.sort
         val next = if (cur.by == by) cur.copy(ascending = !cur.ascending)
         else SortOrder(by, ascending = by == SortBy.NAME)
+        if (_state.value.folderView != null) {
+            return saveFolderView(FolderView(order = next.by.apiName, direction = next.apiDirection))
+        }
         viewModelScope.launch { viewSettings.setSort(next) }
+    }
+
+    fun showGallery() = saveFolderView(FolderView(view = "gallery"))
+
+    fun resetFolderView() = saveFolderView(FolderView(reset = true))
+
+    private fun saveFolderView(fields: FolderView) {
+        val request = _state.value
+        if (!request.canChangeView || request.folderView == null || request.virtual) return
+        val repository = repo()
+        _state.value = request.copy(savingView = true)
+        viewModelScope.launch {
+            try {
+                repository.patchView(request.currentUri, fields)
+                // Descendants may inherit this change. Drop their cached views too.
+                listingCache.keys.removeAll { it.startsWith("${request.activeAccountId}|") }
+                if (_state.value.activeAccountId == request.activeAccountId) refresh()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (_state.value.activeAccountId == request.activeAccountId && !handleSessionExpiry(e)) {
+                    _state.value = _state.value.copy(snackbar = UiMessage("Could not save folder view: ${e.message}"))
+                }
+            } finally {
+                _state.value = _state.value.copy(savingView = false)
+            }
+        }
     }
 
     // ---- selection --------------------------------------------------------
@@ -1647,8 +1701,7 @@ class FilesViewModel(
 
     private fun String?.toMessage(): UiMessage? = this?.let { UiMessage(it) }
 
-    private fun sortFiles(files: List<FileObject>): List<FileObject> {
-        val sort = _state.value.view.sort
+    private fun sortFiles(files: List<FileObject>, sort: SortOrder = _state.value.view.sort): List<FileObject> {
         val byType = compareByDescending<FileObject> { it.isFolder }
         if (sort.by != SortBy.NAME) return files.sortedWith(byType)
         val byName = compareBy<FileObject, String>(String.CASE_INSENSITIVE_ORDER) { it.name }

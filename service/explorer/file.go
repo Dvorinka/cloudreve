@@ -165,6 +165,7 @@ type (
 		PageSize       int    `uri:"page_size" form:"page_size" json:"page_size"`
 		OrderBy        string `uri:"order_by" form:"order_by" json:"order_by"`
 		OrderDirection string `uri:"order_direction" form:"order_direction" json:"order_direction"`
+		PreferView     bool   `form:"prefer_view"`
 		NextPageToken  string `uri:"next_page_token" form:"next_page_token" json:"next_page_token"`
 	}
 )
@@ -181,14 +182,22 @@ func (service *ListFileService) List(c *gin.Context) (*ListResponse, error) {
 		return nil, serializer.NewError(serializer.CodeParamErr, "unknown uri", err)
 	}
 
+	// Clients can include their local sort as a fallback for older servers
+	// and accounts with view sync disabled.
+	syncView := uri.FileSystem() == constants.FileSystemMy && uri.SearchParameters() == nil &&
+		(user.Settings == nil || !user.Settings.DisableViewSync)
+	order, direction := service.OrderBy, service.OrderDirection
+	if syncView && service.PreferView {
+		order, direction = "", ""
+	}
 	pageSize := service.PageSize
 	streamed := false
 	hasher := dep.HashIDEncoder()
 	parent, res, err := m.List(c, uri, &manager.ListArgs{
 		Page:           service.Page,
 		PageSize:       pageSize,
-		Order:          service.OrderBy,
-		OrderDirection: service.OrderDirection,
+		Order:          order,
+		OrderDirection: direction,
 		PageToken:      service.NextPageToken,
 		StreamResponseCallback: func(parent fs.File, files []fs.File) {
 			if !streamed {
@@ -206,6 +215,7 @@ func (service *ListFileService) List(c *gin.Context) (*ListResponse, error) {
 	}
 
 	listResponse := BuildListResponse(c, user, parent, res, hasher)
+	listResponse.ViewSync = syncView && res.View != nil && parent.OwnerID() == user.ID && !parent.IsSymbolic()
 	if streamed {
 		WriteEventSource(c, "list", listResponse)
 		return nil, ErrSSETakeOver
@@ -882,6 +892,33 @@ func RedirectDirectLink(c *gin.Context, name string, download bool) error {
 
 	c.Redirect(http.StatusFound, res.Url)
 	c.Header("Cache-Control", fmt.Sprintf("public, max-age=%d", int(earliestExpire.Sub(time.Now()).Seconds())))
+	return nil
+}
+
+// PatchViewFieldsService edits a subset of folder preferences. Use a distinct
+// route because legacy PATCH /file/view treats a missing view as a reset.
+type PatchViewFieldsService struct {
+	Uri    string        `json:"uri" binding:"required"`
+	Fields fs.ViewFields `json:"fields" binding:"required"`
+}
+
+// Patch merges the supplied fields and records the change in the activity log.
+func (s *PatchViewFieldsService) Patch(c *gin.Context) error {
+	uri, err := fs.NewUriFromString(s.Uri)
+	if err != nil {
+		return serializer.NewError(serializer.CodeParamErr, "unknown uri", err)
+	}
+	dep := dependency.FromContext(c)
+	m := manager.NewFileManager(dep, inventory.UserFromContext(c))
+	defer m.Recycle()
+	if err := m.PatchViewFields(c, uri, s.Fields); err != nil {
+		return err
+	}
+	opts := []activity.Opt{activity.Extra(map[string]any{"fields": s.Fields})}
+	if target, err := m.Get(c, uri); err == nil {
+		opts = append(opts, activity.File(target.ID()))
+	}
+	activity.Record(c, dep.SettingProvider(), dep.ActivityClient(), types.EventUpdateView, opts...)
 	return nil
 }
 

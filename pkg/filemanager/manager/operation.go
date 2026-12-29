@@ -490,18 +490,14 @@ func (m *manager) PatchView(ctx context.Context, uri *fs.URI, view *types.Explor
 		return nil
 	}
 
-	patch := &types.FileProps{
-		View: view,
-	}
-	isDelete := view == nil
-	if isDelete {
-		patch.View = &types.ExplorerView{}
-	}
-	if err := m.fs.PatchProps(ctx, uri, patch, isDelete); err != nil {
-		return err
-	}
+	return m.fs.PatchView(ctx, uri, view, nil)
+}
 
-	return nil
+func (m *manager) PatchViewFields(ctx context.Context, uri *fs.URI, fields fs.ViewFields) error {
+	if uri.FileSystem() != constants.FileSystemMy || uri.SearchParameters() != nil || !fields.Valid() {
+		return serializer.NewError(serializer.CodeParamErr, "expected a personal folder and a view change or reset", nil)
+	}
+	return m.fs.PatchView(ctx, uri, nil, &fields)
 }
 
 func getEntityDisplayName(f fs.File, e fs.Entity) string {

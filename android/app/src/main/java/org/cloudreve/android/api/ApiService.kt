@@ -66,7 +66,11 @@ interface ApiService {
         @Query("next_page_token") nextPageToken: String? = null,
         @Query("order_by") orderBy: String? = null,
         @Query("order_direction") orderDirection: String? = null,
+        @Query("prefer_view") preferView: Boolean? = null,
     ): Response<ApiResponse<ListFileResponse>>
+
+    @PATCH("api/v4/file/view/fields")
+    suspend fun patchView(@Body request: PatchViewRequest): Response<ApiResponse<Unit>>
 
     @GET("api/v4/file/info")
     suspend fun fileInfo(

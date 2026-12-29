@@ -6,7 +6,7 @@ import { arg, commandPaths, flag, help, numberFlag, parse } from "../../src/prog
 import { displayPath, remote, resolveOperand } from "../../src/paths.js";
 
 it("discovers every command and rejects unknown parser inputs", () => {
-  expect(commandPaths()).toHaveLength(86);
+  expect(commandPaths()).toHaveLength(87);
 
   for (const command of commandPaths()) {
     expect(help(command)).toContain("Usage: cr");

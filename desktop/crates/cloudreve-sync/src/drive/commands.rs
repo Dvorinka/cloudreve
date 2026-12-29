@@ -580,6 +580,7 @@ impl Mount {
                 order_by: None,
                 order_direction: None,
                 next_page_token: None,
+                prefer_view: None,
             })
             .await?)
     }

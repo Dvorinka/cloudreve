@@ -7,10 +7,11 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.cloudreve.android.api.FolderView
 
 private val Context.viewStore by preferencesDataStore(name = "view")
 
-enum class ViewMode { LIST, GRID }
+enum class ViewMode { LIST, GRID, GALLERY }
 
 /** Sort keys accepted by `GET /file?order_by=`. */
 enum class SortBy(val apiName: String) {
@@ -29,6 +30,12 @@ data class ViewPrefs(
     /** Images and Videos categories read as a gallery, so they keep their own mode. */
     val galleryMode: ViewMode = ViewMode.GRID,
     val sort: SortOrder = SortOrder(),
+)
+
+/** The server defaults to name ascending when it omits either sort field. */
+fun FolderView.preferences() = ViewPrefs(
+    mode = ViewMode.entries.firstOrNull { it.name.equals(view, ignoreCase = true) } ?: ViewMode.GRID,
+    sort = SortOrder(SortBy.entries.firstOrNull { it.apiName == order } ?: SortBy.NAME, direction != "desc"),
 )
 
 /** How the file list is displayed; remembered across launches. */

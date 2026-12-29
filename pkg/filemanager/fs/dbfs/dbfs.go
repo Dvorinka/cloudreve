@@ -237,6 +237,21 @@ func (f *DBFS) GetEntity(ctx context.Context, entityID int) (fs.Entity, error) {
 
 }
 
+func (f *DBFS) effectiveView(ctx context.Context, navigator Navigator, path *fs.URI, parent *File) *types.ExplorerView {
+	view := navigator.GetView(ctx, parent)
+	if view != nil {
+		// GetView can return the live model Props.View pointer; copy before
+		// applying request-scoped overrides so they never leak into the
+		// cached file model.
+		viewCopy := *view
+		view = &viewCopy
+	}
+	if view != nil && (path.FileSystem() == constants.FileSystemMy || path.FileSystem() == constants.FileSystemShare) && !parent.hasCustomView() {
+		applyExplorerViewDefaults(ctx, f.settingClient, f.user, view, path.FileSystem() == constants.FileSystemShare)
+	}
+	return view
+}
+
 func (f *DBFS) List(ctx context.Context, path *fs.URI, opts ...fs.Option) (fs.File, *fs.ListFileResult, error) {
 	o := newDbfsOption()
 	for _, opt := range opts {
@@ -264,17 +279,7 @@ func (f *DBFS) List(ctx context.Context, path *fs.URI, opts ...fs.Option) (fs.Fi
 	orderDirection := ""
 	orderBy := ""
 
-	view := navigator.GetView(ctx, parent)
-	if view != nil {
-		// GetView can return the live model Props.View pointer; copy before
-		// applying request-scoped overrides so they never leak into the
-		// cached file model.
-		viewCopy := *view
-		view = &viewCopy
-	}
-	if view != nil && (path.FileSystem() == constants.FileSystemMy || path.FileSystem() == constants.FileSystemShare) && !parent.hasCustomView() {
-		applyExplorerViewDefaults(ctx, f.settingClient, f.user, view, path.FileSystem() == constants.FileSystemShare)
-	}
+	view := f.effectiveView(ctx, navigator, path, parent)
 	if view != nil {
 		pageSize = view.PageSize
 		orderDirection = view.OrderDirection

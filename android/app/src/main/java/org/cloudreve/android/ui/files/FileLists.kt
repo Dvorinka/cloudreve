@@ -1,5 +1,6 @@
 package org.cloudreve.android.ui.files
 
+import org.cloudreve.android.data.ViewMode
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -119,7 +120,7 @@ internal fun FileGrid(
     gridState: LazyGridState,
     actionsFor: (FileObject) -> FileActions,
 ) {
-    val gallery = state.category?.gallery == true
+    val gallery = state.category?.gallery == true || state.effectiveMode == ViewMode.GALLERY
     val sectioned = !state.virtual
     val (folders, files) = remember(state.files, sectioned) {
         if (sectioned) state.files.partition { it.isFolder } else emptyList<FileObject>() to state.files

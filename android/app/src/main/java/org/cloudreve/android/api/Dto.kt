@@ -119,7 +119,20 @@ data class ListFileResponse(
     val pagination: Pagination = Pagination(),
     @SerialName("storage_policy") val storagePolicy: StoragePolicy? = null,
     val parent: FileObject? = null,
+    val view: FolderView? = null,
+    @SerialName("view_sync") val viewSync: Boolean = false,
 )
+
+@Serializable
+data class FolderView(
+    val view: String? = null,
+    val order: String? = null,
+    @SerialName("order_direction") val direction: String? = null,
+    val reset: Boolean = false,
+)
+
+@Serializable
+data class PatchViewRequest(val uri: String, val fields: FolderView)
 
 @Serializable
 data class StoragePolicy(

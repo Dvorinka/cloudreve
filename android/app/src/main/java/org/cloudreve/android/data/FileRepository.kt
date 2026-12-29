@@ -11,7 +11,9 @@ import org.cloudreve.android.api.CreateUploadSessionRequest
 import org.cloudreve.android.api.DeleteFileRequest
 import org.cloudreve.android.api.FileObject
 import org.cloudreve.android.api.FileUrlRequest
+import org.cloudreve.android.api.FolderView
 import org.cloudreve.android.api.ListFileResponse
+import org.cloudreve.android.api.PatchViewRequest
 import org.cloudreve.android.api.MetadataPatch
 import org.cloudreve.android.api.MoveFileRequest
 import org.cloudreve.android.api.PatchMetadataRequest
@@ -79,6 +81,7 @@ class FileRepository(private val api: ApiClient) {
         orderBy: String? = null,
         orderDirection: String? = null,
         pageSize: Int = 50,
+        preferView: Boolean = false,
     ): ListFileResponse =
         api.service().listFiles(
             uri = uri,
@@ -86,7 +89,12 @@ class FileRepository(private val api: ApiClient) {
             nextPageToken = pageToken,
             orderBy = orderBy,
             orderDirection = orderDirection,
+            preferView = true.takeIf { preferView },
         ).unwrap()
+
+    suspend fun patchView(uri: String, fields: FolderView) {
+        api.service().patchView(PatchViewRequest(uri, fields)).unwrapEmpty()
+    }
 
     suspend fun downloadUrl(uri: String, archive: Boolean = false): String = signedUrl(uri, download = true, archive = archive)
 

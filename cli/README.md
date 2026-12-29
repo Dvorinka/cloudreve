@@ -36,6 +36,7 @@ cr mkdir /my/Documents
 cr cp local:./report.pdf /my/Documents/
 cr cp local:./assets /my/assets --recursive --overwrite
 cr cp /my/Documents/report.pdf local:./downloaded.pdf
+cr view /my/Documents --layout gallery --order size --order-direction desc
 cr sync status
 cr sync reconcile
 cr conflict show notes.docx

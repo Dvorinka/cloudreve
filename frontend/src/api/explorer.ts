@@ -169,6 +169,7 @@ export interface ListResponse {
   parent?: FileResponse;
   storage_policy?: StoragePolicy;
   view?: ExplorerView;
+  view_sync?: boolean;
 }
 
 export const Metadata = {
@@ -624,10 +625,9 @@ export interface DirectLink {
   link: string;
 }
 
-export interface PatchViewSyncService {
-  uri: string;
-  view?: ExplorerView;
-}
+export type PatchViewSyncService =
+  | { uri: string; view?: ExplorerView }
+  | { uri: string; fields: Partial<ExplorerView> };
 
 export interface CustomProps {
   id: string;

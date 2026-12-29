@@ -57,6 +57,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -332,16 +333,32 @@ internal fun FolderCommands(
     onSearch: () -> Unit,
     viewMode: ViewMode,
     sort: SortOrder?,
+    enabled: Boolean,
+    synced: Boolean,
+    onGallery: () -> Unit,
+    onReset: () -> Unit,
     onToggleView: () -> Unit,
     onSort: (SortBy) -> Unit,
 ) {
     var sortOpen by remember { mutableStateOf(false) }
+    var confirmReset by remember { mutableStateOf(false) }
+    if (confirmReset) {
+        AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = { Text("Reset folder view?") },
+            text = { Text("Use the inherited layout, sorting and columns on all devices. Your files stay in place.") },
+            confirmButton = {
+                TextButton(enabled = enabled && synced, onClick = { confirmReset = false; onReset() }) { Text("Reset") }
+            },
+            dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Cancel") } },
+        )
+    }
     Row(
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ListFilter(filter, onFilter, "Filter list", Modifier.weight(1f).padding(end = 6.dp), onSearch)
-        IconButton(onClick = onToggleView) {
+        IconButton(enabled = enabled, onClick = onToggleView) {
             Icon(
                 if (viewMode == ViewMode.LIST) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
                 contentDescription = if (viewMode == ViewMode.LIST) "Grid view" else "List view",
@@ -350,7 +367,7 @@ internal fun FolderCommands(
         }
         if (sort != null) {
             Box {
-                TextButton(onClick = { sortOpen = true }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                TextButton(enabled = enabled, onClick = { sortOpen = true }, contentPadding = PaddingValues(horizontal = 8.dp)) {
                     Text(
                         when (sort.by) {
                             SortBy.NAME -> "Name"
@@ -392,7 +409,23 @@ internal fun FolderCommands(
                                     modifier = Modifier.size(18.dp),
                                 )
                             },
+                            enabled = enabled,
                             onClick = { sortOpen = false; onSort(by) },
+                        )
+                    }
+                    if (synced) {
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("Gallery view") },
+                            leadingIcon = { Icon(Icons.Default.Image, null) },
+                            enabled = enabled && viewMode != ViewMode.GALLERY,
+                            onClick = { sortOpen = false; onGallery() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Reset synced view") },
+                            leadingIcon = { Icon(Icons.Default.History, null) },
+                            enabled = enabled,
+                            onClick = { sortOpen = false; confirmReset = true },
                         )
                     }
                 }

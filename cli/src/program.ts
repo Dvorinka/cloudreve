@@ -155,6 +155,30 @@ export function createProgram(
   );
 
   bind(
+    leaf("view <path>", "Show or update synced folder view preferences")
+      .addOption(
+        new Option("--layout <layout>", "Folder layout").choices(["list", "grid", "gallery"]),
+      )
+      .addOption(
+        new Option("--order <field>", "Sort field").choices([
+          "name",
+          "size",
+          "created_at",
+          "updated_at",
+        ]),
+      )
+      .addOption(
+        new Option("--order-direction <direction>", "Sort direction").choices(["asc", "desc"]),
+      )
+      .option("--thumbnail", "Show thumbnails")
+      .option("--no-thumbnail", "Hide thumbnails")
+      .option("--gallery-width <pixels>", "Gallery item width", integer)
+      .option("--page-size <count>", "Directory page size", integer)
+      .option("--reset", "Reset to the inherited folder view"),
+    files.folderView,
+  );
+
+  bind(
     leaf("url <paths...>", "Issue a temporary file URL; capability URL is printed explicitly")
       .option("--download", "Counted download URL (default)")
       .option("--preview", "Uncounted preview URL")

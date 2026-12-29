@@ -211,7 +211,7 @@ fun FilesScreen(
         if (!inSearch && filtering) return@LaunchedEffect
         val lastVisible = if (inSearch) {
             snapshotFlow { searchListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
-        } else if (state.effectiveMode == ViewMode.GRID) {
+        } else if (state.effectiveMode != ViewMode.LIST) {
             snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
         } else {
             snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
@@ -611,13 +611,17 @@ fun FilesScreen(
                                             onSearch = { openSearch() },
                                             viewMode = state.effectiveMode,
                                             sort = state.view.sort.takeUnless { state.virtual },
+                                            enabled = state.canChangeView,
+                                            synced = state.folderView != null,
+                                            onGallery = viewModel::showGallery,
+                                            onReset = viewModel::resetFolderView,
                                             onToggleView = { viewModel.toggleViewMode() },
                                             onSort = { viewModel.sortBy(it) },
                                         )
                                     }
                                 }
                             }
-                            if (state.revalidating && !inSearch) {
+                            if ((state.revalidating || state.savingView) && !inSearch) {
                                 LinearProgressIndicator(
                                     Modifier
                                         .fillMaxWidth()
@@ -691,7 +695,7 @@ fun FilesScreen(
                                             Category.AUDIO -> EmptyState(icon = Icons.Outlined.MusicNote, title = "No audio files yet")
                                             Category.DOCUMENTS -> EmptyState(icon = Icons.Outlined.Description, title = "No documents yet")
                                         }
-                                        state.effectiveMode == ViewMode.GRID -> FileGrid(listing, viewModel, gridState, ::actionsFor)
+                                        state.effectiveMode != ViewMode.LIST -> FileGrid(listing, viewModel, gridState, ::actionsFor)
                                         else -> FileList(listing, viewModel, listState, ::actionsFor)
                                     }
                                 }

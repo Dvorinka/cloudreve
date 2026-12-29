@@ -1008,6 +1008,11 @@ func initMasterRouter(dep dependency.Dep) *gin.Engine {
 					controllers.DeleteDirectLink,
 				)
 			}
+			file.PATCH("view/fields",
+				middleware.RequiredScopes(types.ScopeFilesWrite),
+				controllers.FromJSON[explorer.PatchViewFieldsService](explorer.PatchViewParameterCtx{}),
+				controllers.PatchViewFields,
+			)
 			// Patch view
 			file.PATCH("view",
 				middleware.RequiredScopes(types.ScopeFilesWrite),
