@@ -18,8 +18,11 @@ import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
+import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.OfflinePin
+import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.OfflinePin
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -66,6 +69,9 @@ fun FileActionSheet(
     onMove: () -> Unit,
     onCopy: () -> Unit,
     onDetails: () -> Unit,
+    onVersions: (() -> Unit)? = null,
+    onExtract: (() -> Unit)? = null,
+    onCompress: (() -> Unit)? = null,
     onShowInFolder: (() -> Unit)? = null,
     inTrash: Boolean = false,
     onRestore: () -> Unit = {},
@@ -131,6 +137,16 @@ fun FileActionSheet(
         SheetAction(Icons.AutoMirrored.Filled.DriveFileMove, "Move to", onMove)
         SheetAction(Icons.Default.FileCopy, "Copy to", onCopy)
         SheetAction(Icons.Default.DriveFileRenameOutline, "Rename", onRename)
+        val ext = file.name.substringAfterLast('.', "").lowercase()
+        if (!file.isFolder && ext in setOf("zip", "tar", "gz", "tgz", "rar", "7z") && onExtract != null) {
+            SheetAction(Icons.Default.Unarchive, "Extract to...", onExtract)
+        }
+        if (onCompress != null) {
+            SheetAction(Icons.Default.FolderZip, "Compress to ZIP", onCompress)
+        }
+        if (!file.isFolder && onVersions != null) {
+            SheetAction(Icons.Default.History, "Version history", onVersions)
+        }
         SheetAction(Icons.Outlined.Info, "Details", onDetails)
         SheetAction(Icons.Default.Delete, "Delete", onDelete, tint = MaterialTheme.colorScheme.error)
         Spacer(Modifier.height(24.dp))

@@ -244,9 +244,10 @@ fun App() {
                                 if (tab != null) {
                                     val target = when (tab) {
                                         "files" -> AppTab.FILES
+                                        "shares" -> AppTab.SHARES
                                         "offline" -> AppTab.OFFLINE
                                         "activity" -> AppTab.ACTIVITY
-                                        else -> AppTab.HOME
+                                        else -> AppTab.FILES
                                     }
                                     filesVm.selectTab(target)
                                     app.openTabRequest.value = null
@@ -294,7 +295,7 @@ fun App() {
                             onBack = { nav.popBackStack() },
                             onLoggedIn = {
                                 nav.popBackStack("files", inclusive = false)
-                                filesVm.selectTab(AppTab.HOME)
+                                filesVm.selectTab(AppTab.FILES)
                             },
                         )
                     }

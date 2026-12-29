@@ -242,25 +242,25 @@ fun FileListItem(
     sourceAccent: Color? = null,
     subtitle: String = subtitleFor(file.size, file.updatedAt, file.isFolder),
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(12.dp)
     val badgeTint = badgeColorFor(downloadBadge)
     val highlighted = downloadBadge != DownloadBadgeState.NONE && !selected
     val targetBg = when {
-        selected -> MaterialTheme.colorScheme.secondaryContainer
-        highlighted -> badgeTint.copy(alpha = 0.06f)
-        else -> Color.Transparent
+        selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+        highlighted -> badgeTint.copy(alpha = 0.08f)
+        else -> MaterialTheme.colorScheme.surfaceContainer
     }
     val background by animateColorAsState(targetBg, animationSpec = tween(160), label = "rowBg")
     val borderMod = when {
-        selected -> Modifier.border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), shape)
-        highlighted -> Modifier.border(1.dp, badgeTint.copy(alpha = 0.24f), shape)
-        else -> Modifier
+        selected -> Modifier.border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f), shape)
+        highlighted -> Modifier.border(1.dp, badgeTint.copy(alpha = 0.35f), shape)
+        else -> Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
     }
 
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .padding(horizontal = 12.dp, vertical = 3.dp)
             .clip(shape)
             .background(background)
             .then(borderMod)
@@ -343,17 +343,19 @@ fun FileGridItem(
     sourceAccent: Color? = null,
     gallery: Boolean = false,
 ) {
-    val shape = RoundedCornerShape(if (gallery) 6.dp else 14.dp)
+    val shape = RoundedCornerShape(if (gallery) 6.dp else 12.dp)
     val badgeTint = badgeColorFor(downloadBadge)
     val highlighted = downloadBadge != DownloadBadgeState.NONE && !selected
     val background = when {
-        selected -> MaterialTheme.colorScheme.secondaryContainer
-        highlighted && !gallery -> badgeTint.copy(alpha = 0.06f)
+        selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+        highlighted && !gallery -> badgeTint.copy(alpha = 0.08f)
+        !gallery -> MaterialTheme.colorScheme.surfaceContainer
         else -> Color.Transparent
     }
     val borderMod = when {
-        selected -> Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), shape)
-        highlighted && !gallery -> Modifier.border(1.dp, badgeTint.copy(alpha = 0.28f), shape)
+        selected -> Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f), shape)
+        highlighted && !gallery -> Modifier.border(1.dp, badgeTint.copy(alpha = 0.40f), shape)
+        !gallery -> Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
         else -> Modifier
     }
     Column(
@@ -363,7 +365,7 @@ fun FileGridItem(
             .then(borderMod)
             .then(if (gallery) Modifier.semantics { contentDescription = file.name } else Modifier)
             .combinedClickable(onClick = actions.onOpen, onLongClick = actions.onLongPress)
-            .padding(if (gallery) 0.dp else 6.dp),
+            .padding(if (gallery) 0.dp else 8.dp),
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
             FileThumb(

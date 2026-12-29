@@ -21,13 +21,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Lan
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
@@ -36,6 +39,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -43,6 +47,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -51,6 +56,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,9 +87,15 @@ import java.util.UUID
 fun SyncActivityScreen(
     state: FilesUiState,
     showBack: Boolean = true,
+    onOpenMenu: (() -> Unit)? = null,
     onBack: () -> Unit,
     onSyncAll: () -> Unit,
     onRecheckRoutes: () -> Unit = {},
+    onRefreshTasks: () -> Unit = {},
+    onAddRemoteDownload: (urls: List<String>, dst: String, fileName: String) -> Unit = { _, _, _ -> },
+    onRetryTask: (String) -> Unit = {},
+    onCancelTask: (String) -> Unit = {},
+    onDeleteTask: (String) -> Unit = {},
     onCancelUpload: (UUID) -> Unit,
     onCancelDownload: (UUID) -> Unit = {},
     onBackUpNow: () -> Unit,
@@ -95,6 +111,9 @@ fun SyncActivityScreen(
     val notifAllowed = TransferNotifications.canPost(context)
     val activeTransfers = state.activeTransferCount
     val issueCount = state.backupIssues.size
+    var remoteDialogOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) { onRefreshTasks() }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Scaffold(
@@ -122,6 +141,10 @@ fun SyncActivityScreen(
                         if (showBack) {
                             IconButton(onClick = onBack) {
                                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                            }
+                        } else if (onOpenMenu != null) {
+                            IconButton(onClick = onOpenMenu) {
+                                Icon(Icons.Rounded.Menu, contentDescription = "Open menu")
                             }
                         }
                     },
@@ -515,6 +538,101 @@ fun SyncActivityScreen(
                 }
 
                 item {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        SectionHeading("Server tasks")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { remoteDialogOpen = true }) {
+                                Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Remote URL")
+                            }
+                            IconButton(onClick = onRefreshTasks) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh tasks", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    CloudreveCard(modifier = Modifier.fillMaxWidth()) {
+                        if (state.serverTasks.isEmpty()) {
+                            Text(
+                                if (state.serverTasksLoading) "Loading server tasks..." else "No server archive or remote download tasks.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(14.dp),
+                            )
+                        } else {
+                            Column(Modifier.padding(vertical = 4.dp)) {
+                                state.serverTasks.forEachIndexed { idx, task ->
+                                    val tint = when {
+                                        task.isFailed -> MaterialTheme.colorScheme.error
+                                        task.isActive -> MaterialTheme.colorScheme.primary
+                                        else -> CloudrevePalette.success()
+                                    }
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    task.displayType,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                Surface(shape = RoundedCornerShape(6.dp), color = tint.copy(alpha = 0.14f)) {
+                                                    Text(
+                                                        task.status,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = tint,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                            }
+                                            task.error?.takeIf { it.isNotBlank() }?.let { err ->
+                                                Text(
+                                                    err,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        if (task.isFailed) {
+                                            IconButton(onClick = { onRetryTask(task.id) }) {
+                                                Icon(Icons.Rounded.Refresh, contentDescription = "Retry task")
+                                            }
+                                        }
+                                        if (task.isActive) {
+                                            IconButton(onClick = { onCancelTask(task.id) }) {
+                                                Icon(Icons.Rounded.Close, contentDescription = "Cancel task")
+                                            }
+                                        }
+                                        if (task.isTerminal) {
+                                            IconButton(onClick = { onDeleteTask(task.id) }) {
+                                                Icon(Icons.Rounded.Delete, contentDescription = "Delete task", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                        }
+                                    }
+                                    if (idx < state.serverTasks.lastIndex) {
+                                        HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
                     SectionHeading("Android integrations")
                     CloudreveCard(modifier = Modifier.fillMaxWidth()) {
                         Column(
@@ -530,6 +648,56 @@ fun SyncActivityScreen(
                 }
             }
         }
+    }
+
+    if (remoteDialogOpen) {
+        var urlsText by remember { mutableStateOf("") }
+        var fileName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { remoteDialogOpen = false },
+            title = { Text("Remote download") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Save into ${CrUri.displayPath(state.currentUri)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = urlsText,
+                        onValueChange = { urlsText = it },
+                        label = { Text("HTTP/Magnet URLs (one per line)") },
+                        minLines = 2,
+                        maxLines = 4,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = fileName,
+                        onValueChange = { fileName = it },
+                        label = { Text("File name (optional)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = urlsText.isNotBlank(),
+                    onClick = {
+                        val urls = urlsText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                        if (urls.isNotEmpty()) {
+                            onAddRemoteDownload(urls, state.currentUri, fileName.trim())
+                        }
+                        remoteDialogOpen = false
+                    },
+                ) { Text("Queue") }
+            },
+            dismissButton = {
+                TextButton(onClick = { remoteDialogOpen = false }) { Text("Cancel") }
+            },
+        )
     }
 }
 

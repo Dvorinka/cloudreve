@@ -14,8 +14,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.cloudreve.android.api.AccountClientPool
+import org.cloudreve.android.api.ArchivedEntry
 import org.cloudreve.android.api.CapacityResponse
 import org.cloudreve.android.api.FileObject
+import org.cloudreve.android.api.ShareItem
+import org.cloudreve.android.api.TaskItem
 import org.cloudreve.android.data.AccountStore
 import org.cloudreve.android.data.ApiException
 import org.cloudreve.android.data.BackupStats
@@ -52,7 +55,7 @@ import java.net.URLConnection
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
-enum class AppTab { HOME, FILES, OFFLINE, ACTIVITY }
+enum class AppTab { FILES, SHARES, OFFLINE, ACTIVITY }
 
 /** Files-app style categories, each a server-side search over the whole drive. */
 enum class Category(val uri: String, val label: String, val filter: String? = null) {
@@ -83,8 +86,8 @@ data class LocalCopy(
 )
 
 data class FilesUiState(
-    val home: Boolean = true,
-    val activeTab: AppTab = AppTab.HOME,
+    val home: Boolean = false,
+    val activeTab: AppTab = AppTab.FILES,
     val showAllDrives: Boolean = false,
     val accounts: List<DriveAccount> = emptyList(),
     val activeAccountId: String = AccountStore.DEFAULT_ACCOUNT_ID,
@@ -124,6 +127,11 @@ data class FilesUiState(
     val allFavorites: List<FavoriteEntry> = emptyList(),
     val downloads: List<DownloadedEntry> = emptyList(),
     val allDownloads: List<DownloadedEntry> = emptyList(),
+    val shares: List<ShareItem> = emptyList(),
+    val sharesLoading: Boolean = false,
+    val sharesError: String? = null,
+    val serverTasks: List<TaskItem> = emptyList(),
+    val serverTasksLoading: Boolean = false,
     val pendingOpen: FileObject? = null,
     val pendingOpenLocal: LocalCopy? = null,
 ) {
@@ -243,9 +251,9 @@ class FilesViewModel(
     init {
         observeAccountsAndRoutes()
         observeUploadsAndDownloads()
-        loadRecent()
         loadBackupStats()
         loadCapacity()
+        refresh()
         viewModelScope.launch { cameraSettings.snapshot.collect { loadBackupStats() } }
         syncFolderSettings?.let { settings ->
             viewModelScope.launch {
@@ -350,13 +358,20 @@ class FilesViewModel(
             currentUri = CrUri.MY_PREFIX,
             files = emptyList(),
             recent = emptyList(),
+            shares = emptyList(),
+            sharesError = null,
+            serverTasks = emptyList(),
             selected = emptySet(),
             capacity = _state.value.capacitiesByAccount[_state.value.activeAccountId],
             error = null,
         )
-        loadRecent()
         loadCapacity()
-        if (!_state.value.home && _state.value.activeTab == AppTab.FILES) refresh()
+        when (_state.value.activeTab) {
+            AppTab.FILES -> refresh()
+            AppTab.SHARES -> loadShares()
+            AppTab.ACTIVITY -> loadServerTasks()
+            AppTab.OFFLINE -> Unit
+        }
     }
 
     fun switchAccount(accountId: String, openFiles: Boolean = false) {
@@ -391,21 +406,14 @@ class FilesViewModel(
 
     fun selectTab(tab: AppTab) {
         when (tab) {
-            AppTab.HOME -> {
-                _state.value = _state.value.copy(
-                    activeTab = AppTab.HOME,
-                    home = true,
-                    currentUri = CrUri.MY_PREFIX,
-                    selected = emptySet(),
-                )
-                loadRecent()
-                loadBackupStats()
-                loadCapacity()
-            }
             AppTab.FILES -> {
-                val wasFiles = _state.value.activeTab == AppTab.FILES && !_state.value.home
-                _state.value = _state.value.copy(activeTab = AppTab.FILES, home = false)
-                if (!wasFiles) refresh()
+                val wasFiles = _state.value.activeTab == AppTab.FILES && !_state.value.showAllDrives
+                _state.value = _state.value.copy(activeTab = AppTab.FILES, home = false, showAllDrives = false)
+                if (!wasFiles || _state.value.files.isEmpty()) refresh()
+            }
+            AppTab.SHARES -> {
+                _state.value = _state.value.copy(activeTab = AppTab.SHARES, selected = emptySet())
+                loadShares()
             }
             AppTab.OFFLINE -> {
                 _state.value = _state.value.copy(activeTab = AppTab.OFFLINE, selected = emptySet())
@@ -414,6 +422,7 @@ class FilesViewModel(
             AppTab.ACTIVITY -> {
                 _state.value = _state.value.copy(activeTab = AppTab.ACTIVITY, selected = emptySet())
                 loadBackupStats()
+                loadServerTasks()
             }
         }
     }
@@ -514,22 +523,26 @@ class FilesViewModel(
 
     fun navigateUp(): Boolean {
         val s = _state.value
-        if (s.activeTab == AppTab.OFFLINE || s.activeTab == AppTab.ACTIVITY) {
-            selectTab(AppTab.HOME)
+        if (s.activeTab == AppTab.SHARES || s.activeTab == AppTab.OFFLINE || s.activeTab == AppTab.ACTIVITY) {
+            selectTab(AppTab.FILES)
             return true
         }
-        if (s.home) return false
-        if (CrUri.isRoot(s.currentUri) || s.virtual) {
-            goHome()
+        if (s.showAllDrives) {
+            setShowAllDrives(false)
             return true
         }
+        if (s.virtual) {
+            openMyFiles()
+            return true
+        }
+        if (CrUri.isRoot(s.currentUri)) return false
         _state.value = s.copy(currentUri = CrUri.parent(s.currentUri))
         refresh()
         return true
     }
 
     fun goHome() {
-        selectTab(AppTab.HOME)
+        openMyFiles()
     }
 
     fun openDeepLink(raw: String) {
@@ -564,17 +577,17 @@ class FilesViewModel(
     }
 
     fun openFolder(uri: String) {
-        _state.value = _state.value.copy(home = false, activeTab = AppTab.FILES, currentUri = uri)
+        _state.value = _state.value.copy(home = false, showAllDrives = false, activeTab = AppTab.FILES, currentUri = uri)
         refresh()
     }
 
     fun openMyFiles() {
-        _state.value = _state.value.copy(home = false, activeTab = AppTab.FILES, currentUri = CrUri.MY_PREFIX)
+        _state.value = _state.value.copy(home = false, showAllDrives = false, activeTab = AppTab.FILES, currentUri = CrUri.MY_PREFIX)
         refresh()
     }
 
     fun openCategory(category: Category) {
-        _state.value = _state.value.copy(home = false, activeTab = AppTab.FILES, currentUri = category.uri)
+        _state.value = _state.value.copy(home = false, showAllDrives = false, activeTab = AppTab.FILES, currentUri = category.uri)
         refresh()
     }
 
@@ -1299,7 +1312,253 @@ class FilesViewModel(
         password: String = "",
         expireSeconds: Int = 0,
         downloads: Int = 0,
-    ): String = repo().createShare(file.path, password = password, expireSeconds = expireSeconds, downloads = downloads)
+    ): String = repo().createShare(uri = file.path, password = password, expireSeconds = expireSeconds, downloads = downloads)
+
+    // ---- Slice 2: editor, versions, archives, workflows, shares, trash ----
+
+    suspend fun saveFileContent(context: Context, file: FileObject, content: String): FileObject? {
+        val accountId = _state.value.activeAccountId
+        val updated = repo().saveFileContent(file.path, content, file.primaryEntity)
+        val dest = persistentFileFor(context, accountId, file)
+        withContext(Dispatchers.IO) {
+            dest.parentFile?.mkdirs()
+            dest.writeText(content, Charsets.UTF_8)
+        }
+        val newSize = dest.length()
+        val newUpdatedAt = updated?.updatedAt?.takeIf { it.isNotBlank() } ?: file.updatedAt
+        downloadStore?.put(
+            DownloadedEntry(
+                accountId = accountId,
+                path = file.path,
+                fileId = updated?.id?.ifBlank { file.id } ?: file.id,
+                name = file.name,
+                size = newSize,
+                remoteUpdatedAt = newUpdatedAt,
+                localPath = dest.absolutePath,
+                mimeType = URLConnection.guessContentTypeFromName(file.name) ?: "text/plain",
+                downloadedAt = System.currentTimeMillis(),
+                isArchive = false,
+            ),
+        )
+        val merged = (updated ?: file).copy(
+            size = newSize,
+            updatedAt = newUpdatedAt,
+            primaryEntity = updated?.primaryEntity?.ifBlank { file.primaryEntity } ?: file.primaryEntity,
+        )
+        _state.value = _state.value.copy(
+            files = _state.value.files.map { if (it.path == file.path) merged else it },
+        )
+        listingCache.remove("$accountId|${CrUri.parent(file.path)}")
+        return updated
+    }
+
+    fun createEmptyFile(name: String, onCreated: (FileObject?) -> Unit) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        val accountId = _state.value.activeAccountId
+        val parent = _state.value.currentUri
+        val uri = CrUri.join(parent, clean)
+        viewModelScope.launch {
+            runCatching { repo().createEmptyFile(uri) }
+                .onSuccess { created ->
+                    listingCache.remove("$accountId|$parent")
+                    refresh()
+                    onCreated(created ?: FileObject(id = uri, name = clean, path = uri, type = 0, size = 0L))
+                }
+                .onFailure {
+                    _state.value = _state.value.copy(snackbar = (it.message ?: "Couldn't create file").toMessage())
+                    onCreated(null)
+                }
+        }
+    }
+
+    suspend fun listArchive(uri: String): List<ArchivedEntry> = repo().listArchive(uri).files
+
+    suspend fun fileInfoExtended(uri: String): FileObject = repo().fileInfoExtended(uri)
+
+    suspend fun setCurrentVersion(uri: String, version: String) {
+        repo().setCurrentVersion(uri, version)
+        listingCache.remove("${_state.value.activeAccountId}|${CrUri.parent(uri)}")
+        refresh()
+    }
+
+    suspend fun deleteVersion(uri: String, version: String) {
+        repo().deleteVersion(uri, version)
+    }
+
+    fun createArchiveTask(src: List<String>, dst: String) {
+        if (src.isEmpty() || dst.isBlank()) return
+        viewModelScope.launch {
+            runCatching { repo().createArchiveTask(src, dst) }
+                .onSuccess {
+                    _state.value = _state.value.copy(snackbar = UiMessage("Compression queued"))
+                    loadServerTasks()
+                }
+                .onFailure { _state.value = _state.value.copy(snackbar = (it.message ?: "Archive failed").toMessage()) }
+        }
+    }
+
+    fun createExtractTask(src: String, dst: String, password: String = "") {
+        if (src.isBlank() || dst.isBlank()) return
+        viewModelScope.launch {
+            runCatching { repo().createExtractTask(src, dst, password = password) }
+                .onSuccess {
+                    _state.value = _state.value.copy(snackbar = UiMessage("Extraction queued"))
+                    loadServerTasks()
+                }
+                .onFailure { _state.value = _state.value.copy(snackbar = (it.message ?: "Extract failed").toMessage()) }
+        }
+    }
+
+    fun createRemoteDownload(urls: List<String>, dst: String, fileName: String = "") {
+        val cleanUrls = urls.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleanUrls.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { repo().createRemoteDownload(cleanUrls, dst, fileName) }
+                .onSuccess {
+                    _state.value = _state.value.copy(snackbar = UiMessage("Remote download queued"))
+                    loadServerTasks()
+                }
+                .onFailure { _state.value = _state.value.copy(snackbar = (it.message ?: "Remote download failed").toMessage()) }
+        }
+    }
+
+    fun loadServerTasks() {
+        val accountId = _state.value.activeAccountId
+        viewModelScope.launch {
+            _state.value = _state.value.copy(serverTasksLoading = true)
+            runCatching { repo().listTasks(category = "general", pageSize = 40) }
+                .onSuccess { res ->
+                    if (_state.value.activeAccountId == accountId) {
+                        _state.value = _state.value.copy(serverTasks = res.tasks, serverTasksLoading = false)
+                    } else {
+                        _state.value = _state.value.copy(serverTasksLoading = false)
+                    }
+                }
+                .onFailure { e ->
+                    _state.value = _state.value.copy(serverTasksLoading = false)
+                    handleSessionExpiry(e as? Exception ?: Exception(e))
+                }
+        }
+    }
+
+    fun retryServerTask(id: String) {
+        viewModelScope.launch {
+            runCatching { repo().retryTask(id) }
+                .onSuccess {
+                    _state.value = _state.value.copy(snackbar = UiMessage("Task queued for retry"))
+                    loadServerTasks()
+                }
+                .onFailure { _state.value = _state.value.copy(snackbar = (it.message ?: "Retry failed").toMessage()) }
+        }
+    }
+
+    fun cancelServerTask(id: String) {
+        viewModelScope.launch {
+            runCatching { repo().cancelTask(id) }
+                .onSuccess {
+                    _state.value = _state.value.copy(snackbar = UiMessage("Task cancelled"))
+                    loadServerTasks()
+                }
+                .onFailure { _state.value = _state.value.copy(snackbar = (it.message ?: "Cancel failed").toMessage()) }
+        }
+    }
+
+    fun deleteServerTask(id: String) {
+        viewModelScope.launch {
+            runCatching { repo().deleteTask(id) }
+                .onSuccess {
+                    _state.value = _state.value.copy(serverTasks = _state.value.serverTasks.filterNot { it.id == id })
+                }
+                .onFailure { _state.value = _state.value.copy(snackbar = (it.message ?: "Delete failed").toMessage()) }
+        }
+    }
+
+    fun loadShares() {
+        val accountId = _state.value.activeAccountId
+        viewModelScope.launch {
+            _state.value = _state.value.copy(sharesLoading = true, sharesError = null)
+            runCatching { repo().listShares(pageSize = 100) }
+                .onSuccess { res ->
+                    if (_state.value.activeAccountId == accountId) {
+                        _state.value = _state.value.copy(shares = res.shares, sharesLoading = false)
+                    } else {
+                        _state.value = _state.value.copy(sharesLoading = false)
+                    }
+                }
+                .onFailure { e ->
+                    if (!handleSessionExpiry(e as? Exception ?: Exception(e))) {
+                        _state.value = _state.value.copy(sharesLoading = false, sharesError = e.message)
+                    }
+                }
+        }
+    }
+
+    suspend fun createShare(file: FileObject, params: ShareFormParams): String {
+        val url = repo().createShare(
+            uri = file.path,
+            password = params.password,
+            expireSeconds = params.expireSeconds,
+            downloads = params.downloads,
+            allowUpload = params.allowUpload,
+            allowEdit = params.allowEdit,
+            previewOnly = params.previewOnly,
+            uploadOnly = params.uploadOnly,
+            showReadme = params.showReadme,
+            note = params.note,
+            listedPublicly = params.listedPublicly,
+            slug = params.slug,
+        )
+        loadShares()
+        return url
+    }
+
+    suspend fun editShare(share: ShareItem, params: ShareFormParams): String {
+        val uri = share.sourceUri.ifBlank { CrUri.join(CrUri.MY_PREFIX, share.name) }
+        val url = repo().editShare(
+            id = share.id,
+            uri = uri,
+            password = params.password,
+            expireSeconds = params.expireSeconds,
+            downloads = params.downloads,
+            allowUpload = params.allowUpload,
+            allowEdit = params.allowEdit,
+            previewOnly = params.previewOnly,
+            uploadOnly = params.uploadOnly,
+            showReadme = params.showReadme,
+            note = params.note,
+            listedPublicly = params.listedPublicly,
+            slug = params.slug,
+        )
+        loadShares()
+        return url
+    }
+
+    fun deleteShare(share: ShareItem) {
+        viewModelScope.launch {
+            runCatching { repo().deleteShare(share.id) }
+                .onSuccess {
+                    _state.value = _state.value.copy(
+                        shares = _state.value.shares.filterNot { it.id == share.id },
+                        snackbar = UiMessage("Share revoked"),
+                    )
+                }
+                .onFailure { _state.value = _state.value.copy(snackbar = (it.message ?: "Revoke failed").toMessage()) }
+        }
+    }
+
+    fun emptyTrash() {
+        val accountId = _state.value.activeAccountId
+        viewModelScope.launch {
+            runCatching { repo().emptyTrash() }
+                .onSuccess {
+                    listingCache.remove("$accountId|${Category.TRASH.uri}")
+                    _state.value = _state.value.copy(snackbar = UiMessage("Trash emptied"))
+                    refresh()
+                }
+                .onFailure { _state.value = _state.value.copy(snackbar = (it.message ?: "Couldn't empty trash").toMessage()) }
+        }
+    }
 
     fun restore(paths: List<String>) {
         if (paths.isEmpty()) return

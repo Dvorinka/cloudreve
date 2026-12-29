@@ -9,8 +9,8 @@ import retrofit2.http.DELETE
 import retrofit2.http.Field
 import retrofit2.http.FormUrlEncoded
 import retrofit2.http.GET
-import retrofit2.http.Header
 import retrofit2.http.HTTP
+import retrofit2.http.Header
 import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Path
@@ -19,15 +19,12 @@ import retrofit2.http.Url
 
 interface ApiService {
 
-    // With 2FA enabled the server answers code 203 and `data` holds a 2FA session id
-    // (JSON string) instead of a LoginResponse; finish with [verify2FA].
     @POST("api/v4/session/token")
     suspend fun login(@Body request: PasswordLoginRequest): Response<ApiResponse<JsonElement>>
 
     @POST("api/v4/session/token/2fa")
     suspend fun verify2FA(@Body request: OtpLoginRequest): Response<ApiResponse<LoginResponse>>
 
-    // OAuth token exchange returns raw OAuth JSON, not the ApiResponse envelope.
     @FormUrlEncoded
     @POST("api/v4/session/oauth/token")
     suspend fun oauthToken(
@@ -55,6 +52,9 @@ interface ApiService {
     @GET("api/v4/site/config/basic")
     suspend fun basicSiteConfig(): Response<ApiResponse<BasicSiteConfig>>
 
+    @GET("api/v4/site/config/explorer")
+    suspend fun explorerSiteConfig(): Response<ApiResponse<ExplorerSiteConfig>>
+
     @GET("api/v4/site/config/login")
     suspend fun siteConfig(): Response<ApiResponse<SiteConfig>>
 
@@ -67,15 +67,31 @@ interface ApiService {
         @Query("order_direction") orderDirection: String? = null,
     ): Response<ApiResponse<ListFileResponse>>
 
-    /** One file or folder by exact URI; the envelope carries 40016 when the path does not exist. */
     @GET("api/v4/file/info")
-    suspend fun fileInfo(@Query("uri") uri: String): Response<ApiResponse<FileObject>>
+    suspend fun fileInfo(
+        @Query("uri") uri: String,
+        @Query("extended") extended: Boolean = false,
+    ): Response<ApiResponse<FileObject>>
+
+    @GET("api/v4/file/archive")
+    suspend fun listArchive(
+        @Query("uri") uri: String,
+        @Query("entity") entity: String? = null,
+        @Query("text_encoding") textEncoding: String? = null,
+    ): Response<ApiResponse<ArchiveListResponse>>
 
     @POST("api/v4/file/url")
     suspend fun fileUrls(@Body request: FileUrlRequest): Response<ApiResponse<FileUrlResponse>>
 
+    @PUT("api/v4/file/content")
+    suspend fun putFileContent(
+        @Query("uri") uri: String,
+        @Query("previous") previous: String? = null,
+        @Body body: RequestBody,
+    ): Response<ApiResponse<FileObject>>
+
     @POST("api/v4/file/create")
-    suspend fun createFile(@Body request: CreateFileRequest): Response<ApiResponse<Unit>>
+    suspend fun createFile(@Body request: CreateFileRequest): Response<ApiResponse<FileObject>>
 
     @POST("api/v4/file/rename")
     suspend fun renameFile(@Body request: RenameFileRequest): Response<ApiResponse<Unit>>
@@ -89,11 +105,21 @@ interface ApiService {
     @HTTP(method = "DELETE", path = "api/v4/file", hasBody = true)
     suspend fun deleteFiles(@Body request: DeleteFileRequest): Response<ApiResponse<Unit>>
 
+    @DELETE("api/v4/file/trash")
+    suspend fun emptyTrash(): Response<ApiResponse<Unit>>
+
+    @POST("api/v4/file/version/current")
+    suspend fun setCurrentVersion(@Body request: VersionActionRequest): Response<ApiResponse<Unit>>
+
+    @HTTP(method = "DELETE", path = "api/v4/file/version", hasBody = true)
+    suspend fun deleteVersion(@Body request: VersionActionRequest): Response<ApiResponse<Unit>>
+
+    @PUT("api/v4/file/viewerSession")
+    suspend fun createViewerSession(@Body request: ViewerSessionRequest): Response<ApiResponse<ViewerSessionResponse>>
+
     @PUT("api/v4/file/upload")
     suspend fun createUploadSession(@Body request: CreateUploadSessionRequest): Response<ApiResponse<UploadSessionResponse>>
 
-    // Chunk targets are fully resolved URLs returned in upload_urls —
-    // same-origin for local policies, presigned for remote policies.
     @POST
     suspend fun uploadChunk(@Url url: String, @Body body: RequestBody): Response<ResponseBody>
 
@@ -113,13 +139,47 @@ interface ApiService {
     suspend fun listTasks(
         @Query("page_size") pageSize: Int = 20,
         @Query("category") category: String = "general",
+        @Query("next_page_token") nextPageToken: String? = null,
     ): Response<ApiResponse<TaskListResponse>>
+
+    @POST("api/v4/workflow/{id}/retry")
+    suspend fun retryTask(@Path("id") id: String): Response<ApiResponse<Unit>>
+
+    @POST("api/v4/workflow/{id}/cancel")
+    suspend fun cancelTask(@Path("id") id: String): Response<ApiResponse<Unit>>
+
+    @DELETE("api/v4/workflow/{id}")
+    suspend fun deleteTask(@Path("id") id: String): Response<ApiResponse<Unit>>
+
+    @POST("api/v4/workflow/archive")
+    suspend fun createArchiveTask(@Body request: ArchiveWorkflowRequest): Response<ApiResponse<TaskItem>>
+
+    @POST("api/v4/workflow/extract")
+    suspend fun createExtractTask(@Body request: ArchiveWorkflowRequest): Response<ApiResponse<TaskItem>>
+
+    @POST("api/v4/workflow/download")
+    suspend fun createRemoteDownload(@Body request: RemoteDownloadRequest): Response<ApiResponse<TaskItem>>
 
     @PUT("api/v4/share")
     suspend fun createShare(@Body request: ShareCreateRequest): Response<ApiResponse<String>>
 
-    // Raw image body; the server reads Content-Type to pick the decoder and
-    // requires a known Content-Length, so callers must send buffered bytes.
+    @POST("api/v4/share/{id}")
+    suspend fun editShare(@Path("id") id: String, @Body request: ShareCreateRequest): Response<ApiResponse<String>>
+
+    @GET("api/v4/share")
+    suspend fun listShares(
+        @Query("page_size") pageSize: Int = 50,
+        @Query("order_by") orderBy: String = "created_at",
+        @Query("order_direction") orderDirection: String = "desc",
+        @Query("next_page_token") nextPageToken: String? = null,
+    ): Response<ApiResponse<ListShareResponse>>
+
+    @DELETE("api/v4/share/{id}")
+    suspend fun deleteShare(@Path("id") id: String): Response<ApiResponse<Unit>>
+
+    @HTTP(method = "DELETE", path = "api/v4/share", hasBody = true)
+    suspend fun batchDeleteShares(@Body request: BatchDeleteShareRequest): Response<ApiResponse<Unit>>
+
     @PUT("api/v4/user/setting/avatar")
     suspend fun uploadAvatar(@Body body: RequestBody): Response<ApiResponse<Unit>>
 }
