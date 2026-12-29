@@ -9,7 +9,6 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,7 +25,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DownloadDone
@@ -47,11 +45,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material3.Text
-import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -180,29 +175,15 @@ fun OfflineScreen(
             snackbarHost = { snackbarHostState?.let { SnackbarHost(it) } },
             containerColor = MaterialTheme.colorScheme.background,
             topBar = {
-                TopAppBar(
+                WorkspaceTopBar(
                     title = {
-                        Column {
-                            Text("Downloads & Offline")
-                            Text(
-                                if (allItems.isEmpty()) "Nothing saved on this device"
-                                else "${allItems.size} file${if (allItems.size == 1) "" else "s"} - ${formatSize(totalBytes)}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        WorkspaceTitle(
+                            "Downloads & Offline",
+                            if (allItems.isEmpty()) null else "${allItems.size} saved · ${formatSize(totalBytes)}",
+                        )
                     },
-                    navigationIcon = {
-                        if (showBack) {
-                            IconButton(onClick = onBack) {
-                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                            }
-                        } else if (onOpenMenu != null) {
-                            IconButton(onClick = onOpenMenu) {
-                                Icon(Icons.Rounded.Menu, contentDescription = "Open menu")
-                            }
-                        }
-                    },
+                    onOpenMenu = onOpenMenu,
+                    onBack = onBack.takeIf { showBack },
                 )
             },
         ) { padding ->

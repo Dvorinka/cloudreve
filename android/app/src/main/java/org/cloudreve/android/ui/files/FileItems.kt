@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.SyncProblem
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -241,37 +242,41 @@ fun FileListItem(
     downloadBadge: DownloadBadgeState = DownloadBadgeState.NONE,
     sourceAccent: Color? = null,
     subtitle: String = subtitleFor(file.size, file.updatedAt, file.isFolder),
+    compact: Boolean = false,
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(if (compact) 12.dp else 8.dp)
     val badgeTint = badgeColorFor(downloadBadge)
     val highlighted = downloadBadge != DownloadBadgeState.NONE && !selected
     val targetBg = when {
         selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-        highlighted -> badgeTint.copy(alpha = 0.08f)
-        else -> MaterialTheme.colorScheme.surfaceContainer
+        highlighted -> badgeTint.copy(alpha = 0.09f)
+        compact -> MaterialTheme.colorScheme.surfaceContainer
+        else -> MaterialTheme.colorScheme.surfaceContainerLowest
     }
     val background by animateColorAsState(targetBg, animationSpec = tween(160), label = "rowBg")
     val borderMod = when {
         selected -> Modifier.border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f), shape)
         highlighted -> Modifier.border(1.dp, badgeTint.copy(alpha = 0.35f), shape)
-        else -> Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+        compact -> Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+        else -> Modifier
     }
 
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 3.dp)
+            .padding(horizontal = if (compact) 0.dp else 12.dp, vertical = 1.dp)
             .clip(shape)
             .background(background)
             .then(borderMod)
             .combinedClickable(onClick = actions.onOpen, onLongClick = actions.onLongPress)
-            .padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            .padding(start = 10.dp, top = 5.dp, bottom = 5.dp, end = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         FileThumb(
             file = file,
             thumbUrl = thumbUrl,
-            size = 48.dp,
+            size = if (compact) 30.dp else 40.dp,
+            corner = 9.dp,
             downloading = downloading,
             downloadProgress = downloadProgress,
             downloadBadge = downloadBadge,
@@ -280,7 +285,7 @@ fun FileListItem(
         Column(
             Modifier
                 .weight(1f)
-                .padding(horizontal = 14.dp),
+                .padding(start = 10.dp, end = 4.dp),
         ) {
             Text(
                 file.name,
@@ -327,6 +332,12 @@ fun FileListItem(
             FileMenuButton(actions, label = "More options for ${file.name}")
         }
     }
+    if (!compact) {
+        HorizontalDivider(
+            modifier = Modifier.padding(start = 72.dp, end = 16.dp),
+            color = MaterialTheme.colorScheme.outlineVariant,
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -367,7 +378,7 @@ fun FileGridItem(
             .combinedClickable(onClick = actions.onOpen, onLongClick = actions.onLongPress)
             .padding(if (gallery) 0.dp else 8.dp),
     ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(if (gallery) 1f else 1.45f)) {
             FileThumb(
                 file = file,
                 thumbUrl = thumbUrl,

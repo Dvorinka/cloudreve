@@ -25,7 +25,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
@@ -56,7 +55,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -72,7 +70,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
@@ -96,6 +93,8 @@ import org.cloudreve.android.data.hostLabel
 import org.cloudreve.android.data.normalizeEndpointUrl
 import org.cloudreve.android.data.sanitizeAlternateUrls
 import org.cloudreve.android.network.RouteState
+import org.cloudreve.android.ui.files.WorkspaceTitle
+import org.cloudreve.android.ui.files.WorkspaceTopBar
 import org.cloudreve.android.ui.files.RouteBadge
 import org.cloudreve.android.ui.files.formatSize
 import org.cloudreve.android.ui.files.transfers.PhotoBackupCard
@@ -201,13 +200,10 @@ fun SettingsScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = { Text("Settings") },
-                navigationIcon = {
-                    IconButton(onClick = { persistFolders(); onBack() }) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                    }
-                },
+            WorkspaceTopBar(
+                title = { WorkspaceTitle("Settings", null) },
+                onOpenMenu = null,
+                onBack = { persistFolders(); onBack() },
             )
         },
     ) { padding ->

@@ -2,6 +2,7 @@ package org.cloudreve.android.ui.theme
 
 import android.app.Activity
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -15,16 +16,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import org.cloudreve.android.R
 
-// Aligned directly with desktop/ui/src/theme.ts so mobile, desktop, and web
-// share the same Cloudreve slate surfaces, hairline borders, and azure brand.
+// The web explorer's darker content well and lighter navigation surfaces,
+// with separate surface levels for Android menus, controls, and sheets.
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF056FEE),
+    primary = Color(0xFF0869C7),
     onPrimary = Color(0xFFFFFFFF),
     primaryContainer = Color(0xFFD6E6FF),
     onPrimaryContainer = Color(0xFF002054),
@@ -36,9 +39,9 @@ private val LightColors = lightColorScheme(
     onTertiary = Color(0xFF003547),
     tertiaryContainer = Color(0xFFCFF2FE),
     onTertiaryContainer = Color(0xFF073647),
-    background = Color(0xFFF6F8FB),
+    background = Color(0xFFF1F5FA),
     onBackground = Color(0xFF151922),
-    surface = Color(0xFFF6F8FB),
+    surface = Color(0xFFF1F5FA),
     onSurface = Color(0xFF151922),
     surfaceVariant = Color(0xFFE4EAF2),
     onSurfaceVariant = Color(0xFF5A6475),
@@ -53,13 +56,13 @@ private val LightColors = lightColorScheme(
     onError = Color(0xFFFFFFFF),
     errorContainer = Color(0xFFFEE2E2),
     onErrorContainer = Color(0xFF7F1D1D),
-    inverseSurface = Color(0xFF1E222B),
+    inverseSurface = Color(0xFF232D39),
     inverseOnSurface = Color(0xFFEEF1F6),
-    inversePrimary = Color(0xFF6FA8FF),
+    inversePrimary = Color(0xFF98D1FF),
 )
 
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFF6FA8FF),
+    primary = Color(0xFF98D1FF),
     onPrimary = Color(0xFF0A1A33),
     primaryContainer = Color(0xFF13366B),
     onPrimaryContainer = Color(0xFFD6E6FF),
@@ -71,26 +74,26 @@ private val DarkColors = darkColorScheme(
     onTertiary = Color(0xFF062A33),
     tertiaryContainer = Color(0xFF0E4554),
     onTertiaryContainer = Color(0xFFB8F2FF),
-    background = Color(0xFF0F1115),
+    background = Color(0xFF12161D),
     onBackground = Color(0xFFEEF1F6),
-    surface = Color(0xFF0F1115),
+    surface = Color(0xFF12161D),
     onSurface = Color(0xFFEEF1F6),
-    surfaceVariant = Color(0xFF262B36),
-    onSurfaceVariant = Color(0xFF9AA3B2),
-    surfaceContainerLowest = Color(0xFF0A0C0F),
-    surfaceContainerLow = Color(0xFF13161C),
-    surfaceContainer = Color(0xFF171A21),
-    surfaceContainerHigh = Color(0xFF1E222B),
-    surfaceContainerHighest = Color(0xFF262B36),
+    surfaceVariant = Color(0xFF303A47),
+    onSurfaceVariant = Color(0xFFB1BECE),
+    surfaceContainerLowest = Color(0xFF10141A),
+    surfaceContainerLow = Color(0xFF171D25),
+    surfaceContainer = Color(0xFF1B222C),
+    surfaceContainerHigh = Color(0xFF232D39),
+    surfaceContainerHighest = Color(0xFF303A47),
     outline = Color(0xFF353B48),
-    outlineVariant = Color(0xFF242933),
+    outlineVariant = Color(0xFF303946),
     error = Color(0xFFF87171),
     onError = Color(0xFF3B0A0A),
     errorContainer = Color(0xFF5C1A1A),
     onErrorContainer = Color(0xFFFEE2E2),
     inverseSurface = Color(0xFFEEF1F6),
     inverseOnSurface = Color(0xFF151922),
-    inversePrimary = Color(0xFF056FEE),
+    inversePrimary = Color(0xFF0869C7),
 )
 
 object CloudrevePalette {
@@ -113,8 +116,8 @@ object CloudrevePalette {
 
 private val CloudreveTypography = Typography(
     headlineMedium = TextStyle(
-        fontSize = 26.sp,
-        lineHeight = 32.sp,
+        fontSize = 28.sp,
+        lineHeight = 34.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = (-0.4).sp,
     ),
@@ -197,6 +200,11 @@ fun CloudreveCard(
             content = content,
         )
     }
+}
+
+@Composable
+fun CloudreveMark(modifier: Modifier = Modifier) {
+    Image(painterResource(R.drawable.cloudreve_mark), contentDescription = null, modifier = modifier)
 }
 
 @Composable

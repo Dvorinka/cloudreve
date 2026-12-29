@@ -20,7 +20,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -30,7 +29,6 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Lan
-import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
@@ -54,7 +52,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -120,34 +117,14 @@ fun SyncActivityScreen(
             snackbarHost = { snackbarHostState?.let { SnackbarHost(it) } },
             containerColor = MaterialTheme.colorScheme.background,
             topBar = {
-                TopAppBar(
+                WorkspaceTopBar(
                     title = {
-                        Column {
-                            Text("Sync & Activity", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            val sub = state.activeRoute?.let { "${hostLabel(it.activeUrl)} - ${it.routeSummary}" }
-                                ?: state.serverHost
-                            if (sub.isNotBlank()) {
-                                Text(
-                                    sub,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
+                        val subtitle = state.activeRoute?.let { "${hostLabel(it.activeUrl)} · ${it.routeSummary}" }
+                            ?: state.serverHost
+                        WorkspaceTitle("Sync & Activity", subtitle)
                     },
-                    navigationIcon = {
-                        if (showBack) {
-                            IconButton(onClick = onBack) {
-                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                            }
-                        } else if (onOpenMenu != null) {
-                            IconButton(onClick = onOpenMenu) {
-                                Icon(Icons.Rounded.Menu, contentDescription = "Open menu")
-                            }
-                        }
-                    },
+                    onOpenMenu = onOpenMenu,
+                    onBack = onBack.takeIf { showBack },
                     actions = {
                         IconButton(onClick = onSyncAll) {
                             Icon(Icons.Rounded.Sync, contentDescription = "Sync now")

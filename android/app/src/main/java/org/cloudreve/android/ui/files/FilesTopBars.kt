@@ -2,12 +2,14 @@ package org.cloudreve.android.ui.files
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -30,19 +32,18 @@ import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -54,6 +55,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -65,11 +67,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.cloudreve.android.ui.theme.CloudreveMark
 import org.cloudreve.android.data.DriveAccount
 import org.cloudreve.android.data.SortBy
+import org.cloudreve.android.data.SortOrder
 import org.cloudreve.android.data.ViewMode
 import org.cloudreve.android.network.RouteState
 import org.cloudreve.android.util.CrUri
@@ -79,121 +84,117 @@ import java.net.URLDecoder
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+internal fun WorkspaceTopBar(
+    title: @Composable () -> Unit,
+    onOpenMenu: (() -> Unit)?,
+    onBack: (() -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    Column {
+        TopAppBar(
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            title = title,
+            navigationIcon = {
+                if (onBack != null) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                } else if (onOpenMenu != null) {
+                    IconButton(onClick = onOpenMenu) {
+                        Icon(Icons.Default.Menu, contentDescription = "Open menu")
+                    }
+                }
+            },
+            actions = actions,
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    }
+}
+
+@Composable
+internal fun WorkspaceTitle(title: String, subtitle: String?) {
+    Column {
+        Text(
+            title,
+            style = MaterialTheme.typography.titleLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.semantics { heading() },
+        )
+        if (!subtitle.isNullOrBlank()) {
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
 internal fun FolderTopBar(
-    title: String,
-    subtitle: String?,
-    showBack: Boolean,
-    showSort: Boolean,
-    viewMode: ViewMode,
-    sort: org.cloudreve.android.data.SortOrder,
-    hasFavorites: Boolean,
-    inTrash: Boolean = false,
-    activeAccount: DriveAccount? = null,
-    activeRoute: RouteState? = null,
-    onOpenMenu: (() -> Unit)? = null,
-    onOpenDrivePicker: (() -> Unit)? = null,
-    onBack: () -> Unit,
-    onSearch: () -> Unit,
-    onToggleView: () -> Unit,
-    onSort: (SortBy) -> Unit,
+    account: DriveAccount?,
+    showingAllDrives: Boolean,
+    onOpenMenu: () -> Unit,
+    onOpenDrivePicker: () -> Unit,
+    onBack: (() -> Unit)?,
     onSelect: () -> Unit,
+    canSelect: Boolean,
     onRefresh: () -> Unit,
-    onFavorites: () -> Unit,
-    onShares: () -> Unit = {},
-    onEmptyTrash: (() -> Unit)? = null,
-    onSyncActivity: () -> Unit = {},
+    onEmptyTrash: (() -> Unit)?,
     onSettings: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    var sortOpen by remember { mutableStateOf(false) }
-    TopAppBar(
-        colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.background,
-        ),
+    WorkspaceTopBar(
+        onOpenMenu = onOpenMenu,
+        onBack = onBack,
         title = {
-            if (activeAccount != null && onOpenDrivePicker != null && !showBack) {
-                val accent = Color(activeAccount.accentColor)
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.clickable(onClick = onOpenDrivePicker),
-                ) {
-                    Row(
-                        Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CloudreveMark(Modifier.size(30.dp))
+                if (account == null) {
+                    Text("Cloudreve", style = MaterialTheme.typography.titleLarge)
+                } else {
+                    Surface(
+                        onClick = onOpenDrivePicker,
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Box(
-                            Modifier
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(accent),
-                        )
-                        Text(
-                            activeAccount.displayLabel,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        Icon(
-                            Icons.Default.KeyboardArrowDown,
-                            contentDescription = "Switch drive",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp),
-                        )
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            if (!showingAllDrives) {
+                                Box(Modifier.size(8.dp).clip(CircleShape).background(Color(account.accentColor)))
+                            }
+                            Text(
+                                if (showingAllDrives) "All drives" else account.displayLabel,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Icon(Icons.Default.KeyboardArrowDown, "Switch drive", modifier = Modifier.size(18.dp))
+                        }
                     }
-                }
-            } else {
-                Column {
-                    Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (subtitle != null) {
-                        Text(
-                            subtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        },
-        navigationIcon = {
-            if (showBack) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Up")
-                }
-            } else if (onOpenMenu != null) {
-                IconButton(onClick = onOpenMenu) {
-                    Icon(Icons.Default.Menu, contentDescription = "Open menu")
                 }
             }
         },
         actions = {
-            IconButton(onClick = onSearch) {
-                Icon(Icons.Default.Search, contentDescription = "Search")
-            }
-            IconButton(onClick = onToggleView) {
-                Icon(
-                    if (viewMode == ViewMode.LIST) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
-                    contentDescription = if (viewMode == ViewMode.LIST) "Grid view" else "List view",
-                )
-            }
             Box {
                 IconButton(onClick = { menuOpen = true }) {
                     Icon(Icons.Default.MoreVert, contentDescription = "More options")
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    if (showSort) DropdownMenuItem(
-                        text = { Text("Sort by") },
-                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.Sort, null) },
-                        onClick = { menuOpen = false; sortOpen = true },
-                    )
                     DropdownMenuItem(
-                        text = { Text("Select") },
+                        text = { Text("Select items") },
+                        enabled = canSelect,
                         leadingIcon = { Icon(Icons.Default.Checklist, null) },
                         onClick = { menuOpen = false; onSelect() },
                     )
@@ -202,8 +203,7 @@ internal fun FolderTopBar(
                         leadingIcon = { Icon(Icons.Default.Refresh, null) },
                         onClick = { menuOpen = false; onRefresh() },
                     )
-                    if (inTrash && onEmptyTrash != null) {
-                        HorizontalDivider()
+                    if (onEmptyTrash != null) {
                         DropdownMenuItem(
                             text = { Text("Empty trash", color = MaterialTheme.colorScheme.error) },
                             leadingIcon = { Icon(Icons.Default.DeleteForever, null, tint = MaterialTheme.colorScheme.error) },
@@ -212,60 +212,10 @@ internal fun FolderTopBar(
                     }
                     HorizontalDivider()
                     DropdownMenuItem(
-                        text = { Text("My Shares") },
-                        leadingIcon = { Icon(Icons.Default.Link, null) },
-                        onClick = { menuOpen = false; onShares() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Offline files") },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Default.Star, null,
-                                tint = if (hasFavorites) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        },
-                        onClick = { menuOpen = false; onFavorites() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Tasks & Sync") },
-                        leadingIcon = { Icon(Icons.Default.Sync, null) },
-                        onClick = { menuOpen = false; onSyncActivity() },
-                    )
-                    DropdownMenuItem(
                         text = { Text("Settings") },
                         leadingIcon = { Icon(Icons.Default.Settings, null) },
                         onClick = { menuOpen = false; onSettings() },
                     )
-                }
-                DropdownMenu(expanded = sortOpen, onDismissRequest = { sortOpen = false }) {
-                    SortBy.entries.forEach { by ->
-                        val active = sort.by == by
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    when (by) {
-                                        SortBy.NAME -> "Name"
-                                        SortBy.SIZE -> "Size"
-                                        SortBy.UPDATED -> "Date modified"
-                                        SortBy.CREATED -> "Date created"
-                                    },
-                                )
-                            },
-                            leadingIcon = {
-                                if (active) Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary)
-                                else Box(Modifier.size(24.dp))
-                            },
-                            trailingIcon = {
-                                if (active) Icon(
-                                    if (sort.ascending) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
-                                    contentDescription = if (sort.ascending) "Ascending" else "Descending",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            },
-                            onClick = { sortOpen = false; onSort(by) },
-                        )
-                    }
                 }
             }
         },
@@ -273,97 +223,192 @@ internal fun FolderTopBar(
 }
 
 @Composable
-internal fun BreadcrumbBar(
-    currentUri: String,
-    category: Category?,
-    activeRoute: RouteState? = null,
-    onNavigate: (String) -> Unit,
-    onMyFiles: () -> Unit,
+internal fun FolderCommands(onSearch: () -> Unit, onNew: (() -> Unit)?) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (onNew != null) {
+            Button(
+                onClick = onNew,
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp),
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Icon(Icons.Default.Add, null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("New")
+            }
+        }
+        Surface(
+            onClick = onSearch,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Search, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                Text(
+                    "Search files",
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun FolderHeading(
+    title: String,
+    subtitle: String?,
+    activeRoute: RouteState?,
+    viewMode: ViewMode,
+    sort: SortOrder?,
+    onToggleView: (() -> Unit)?,
+    onSort: (SortBy) -> Unit,
 ) {
-    val segments = remember(currentUri, category) {
-        if (category != null) emptyList()
-        else {
-            val rel = currentUri.removePrefix(CrUri.MY_PREFIX).trim('/')
-            if (rel.isEmpty()) emptyList()
-            else {
-                var acc = CrUri.MY_PREFIX
-                rel.split('/').filter { it.isNotEmpty() }.map { raw ->
-                    acc = "$acc/$raw"
-                    URLDecoder.decode(raw, "UTF-8") to acc
+    var sortOpen by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.headlineMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { heading() },
+            )
+            if (subtitle != null || activeRoute != null) {
+                Row(
+                    Modifier.padding(top = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (subtitle != null) {
+                        Text(
+                            subtitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    activeRoute?.let { RouteBadge(it) }
+                }
+            }
+        }
+        if (onToggleView != null || sort != null) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onToggleView != null) {
+                        IconButton(onClick = onToggleView) {
+                            Icon(
+                                if (viewMode == ViewMode.LIST) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
+                                contentDescription = if (viewMode == ViewMode.LIST) "Grid view" else "List view",
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    if (sort != null) {
+                        Box {
+                            IconButton(onClick = { sortOpen = true }) {
+                                Icon(Icons.AutoMirrored.Filled.Sort, "Sort by", modifier = Modifier.size(20.dp))
+                            }
+                            DropdownMenu(expanded = sortOpen, onDismissRequest = { sortOpen = false }) {
+                                SortBy.entries.forEach { by ->
+                                    val active = sort.by == by
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                when (by) {
+                                                    SortBy.NAME -> "Name"
+                                                    SortBy.SIZE -> "Size"
+                                                    SortBy.UPDATED -> "Date modified"
+                                                    SortBy.CREATED -> "Date created"
+                                                },
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            if (active) Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary)
+                                            else Box(Modifier.size(24.dp))
+                                        },
+                                        trailingIcon = {
+                                            if (active) Icon(
+                                                if (sort.ascending) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
+                                                contentDescription = if (sort.ascending) "Ascending" else "Descending",
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        onClick = { sortOpen = false; onSort(by) },
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
     }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(
-            Modifier
-                .weight(1f)
-                .horizontalScroll(rememberScrollState()),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val rootActive = category == null && segments.isEmpty()
-            Text(
-                CrUri.ROOT_LABEL,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (rootActive) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (rootActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(onClick = onMyFiles)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-            )
-            if (category != null) {
-                Icon(
-                    Icons.Default.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    category.label,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                )
-            } else {
-                segments.forEachIndexed { idx, (label, uri) ->
-                    val isLast = idx == segments.lastIndex
-                    Icon(
-                        Icons.Default.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        label,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (isLast) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(enabled = !isLast) { onNavigate(uri) }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                    )
-                }
-            }
+}
+
+@Composable
+internal fun BreadcrumbBar(
+    currentUri: String,
+    onNavigate: (String) -> Unit,
+    onMyFiles: () -> Unit,
+) {
+    val ancestors = remember(currentUri) {
+        val parts = currentUri.removePrefix(CrUri.MY_PREFIX).trim('/').split('/')
+        var path = CrUri.MY_PREFIX
+        parts.dropLast(1).map { part ->
+            path = "$path/$part"
+            URLDecoder.decode(part, "UTF-8") to path
         }
-        activeRoute?.let { RouteBadge(it) }
+    }
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TextButton(onClick = onMyFiles) { Text(CrUri.ROOT_LABEL, maxLines = 1) }
+        ancestors.forEach { (label, uri) ->
+            Icon(Icons.Default.ChevronRight, null, modifier = Modifier.size(16.dp))
+            TextButton(onClick = { onNavigate(uri) }) { Text(label, maxLines = 1) }
+        }
+        Icon(
+            Icons.Default.ChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            CrUri.displayName(currentUri),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 8.dp),
+            maxLines = 1,
+        )
     }
 }
 
 @Composable
 internal fun CategoryChipsRow(
     activeCategory: Category?,
-    showAllDrives: Boolean,
     onMyFiles: () -> Unit,
     onCategory: (Category) -> Unit,
 ) {
@@ -390,7 +435,7 @@ internal fun CategoryChipsRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         items.forEach { (cat, label) ->
-            val selected = !showAllDrives && activeCategory == cat
+            val selected = activeCategory == cat
             FilterChip(
                 selected = selected,
                 onClick = { if (cat == null) onMyFiles() else onCategory(cat) },
@@ -404,77 +449,6 @@ internal fun CategoryChipsRow(
                     selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
                 ),
             )
-        }
-    }
-}
-
-@Composable
-internal fun CompactDriveSwitcherRow(
-    accounts: List<DriveAccount>,
-    routes: Map<String, RouteState>,
-    activeAccountId: String,
-    showAllDrives: Boolean,
-    onSelectAll: () -> Unit,
-    onSelectDrive: (String) -> Unit,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Surface(
-            onClick = onSelectAll,
-            shape = RoundedCornerShape(10.dp),
-            color = if (showAllDrives) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(
-                1.dp,
-                if (showAllDrives) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant,
-            ),
-        ) {
-            Text(
-                "All drives (${accounts.size})",
-                style = MaterialTheme.typography.labelMedium,
-                color = if (showAllDrives) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            )
-        }
-        accounts.forEach { acc ->
-            val accent = Color(acc.accentColor)
-            val selected = !showAllDrives && acc.id == activeAccountId
-            val route = routes[acc.id]
-            Surface(
-                onClick = { onSelectDrive(acc.id) },
-                shape = RoundedCornerShape(10.dp),
-                color = if (selected) accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(
-                    1.dp,
-                    if (selected) accent.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant,
-                ),
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
-                    Text(
-                        acc.displayLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                    )
-                    if (route != null) {
-                        Text(
-                            route.routeSummary,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (route.isLocalActive) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
         }
     }
 }

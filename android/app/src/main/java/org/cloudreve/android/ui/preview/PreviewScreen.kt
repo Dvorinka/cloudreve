@@ -157,7 +157,12 @@ fun PreviewScreen(
                 TopAppBar(
                     title = {
                         Column {
-                            Text(current.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                current.name,
+                                style = MaterialTheme.typography.titleLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             Text(
                                 buildString {
                                     append(subtitleFor(current.size, current.updatedAt, false))

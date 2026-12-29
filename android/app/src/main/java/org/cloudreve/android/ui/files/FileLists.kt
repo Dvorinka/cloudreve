@@ -28,9 +28,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import org.cloudreve.android.api.FileObject
 import org.cloudreve.android.util.CrUri
@@ -51,7 +54,7 @@ internal fun FileList(
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 88.dp),
+        contentPadding = PaddingValues(top = 5.dp, bottom = 16.dp),
     ) {
         uploadItems(state, viewModel)
         if (state.virtual && !state.inTrash) {
@@ -112,19 +115,40 @@ internal fun FileGrid(
     actionsFor: (FileObject) -> FileActions,
 ) {
     val gallery = state.category?.gallery == true
+    val sectioned = !state.virtual
+    val (folders, files) = remember(state.files, sectioned) {
+        if (sectioned) state.files.partition { it.isFolder } else emptyList<FileObject>() to state.files
+    }
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = if (gallery) 118.dp else 152.dp),
         state = gridState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = if (gallery) PaddingValues(start = 3.dp, end = 3.dp, top = 3.dp, bottom = 88.dp)
-        else PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 88.dp),
+        contentPadding = if (gallery) PaddingValues(start = 3.dp, end = 3.dp, top = 3.dp, bottom = 16.dp)
+        else PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(if (gallery) 3.dp else 8.dp),
         verticalArrangement = Arrangement.spacedBy(if (gallery) 3.dp else 8.dp),
     ) {
         if (state.uploadsHere.isNotEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }, key = "uploads") { UploadsCard(state.uploadsHere, viewModel::cancelUpload) }
         }
-        items(state.files, key = { it.id + it.path }) { file ->
+        if (folders.isNotEmpty()) {
+            item(span = { GridItemSpan(maxLineSpan) }, key = "folders-heading") { GridSectionHeading("Folders") }
+            items(folders, key = { it.id + it.path }) { folder ->
+                FileListItem(
+                    file = folder,
+                    thumbUrl = null,
+                    selecting = state.selecting,
+                    selected = folder.path in state.selected,
+                    actions = actionsFor(folder),
+                    subtitle = "",
+                    compact = true,
+                )
+            }
+        }
+        if (sectioned && files.isNotEmpty()) {
+            item(span = { GridItemSpan(maxLineSpan) }, key = "files-heading") { GridSectionHeading("Files") }
+        }
+        items(files, key = { it.id + it.path }) { file ->
             FileGridItem(
                 file = file,
                 thumbUrl = rememberThumbUrl(viewModel, file),
@@ -141,6 +165,15 @@ internal fun FileGrid(
             item(span = { GridItemSpan(maxLineSpan) }) { LoadingMoreRow() }
         }
     }
+}
+
+@Composable
+private fun GridSectionHeading(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleSmall,
+        modifier = Modifier.padding(start = 4.dp, top = 4.dp).semantics { heading() },
+    )
 }
 
 private fun LazyListScope.uploadItems(state: FilesUiState, viewModel: FilesViewModel) {

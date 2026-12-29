@@ -9,7 +9,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -57,8 +56,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -76,7 +75,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -85,7 +83,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import org.cloudreve.android.CloudreveApp
-import org.cloudreve.android.R
+import org.cloudreve.android.ui.theme.CloudreveMark
 import org.cloudreve.android.data.AccountStore
 import org.cloudreve.android.ui.theme.CloudreveCard
 
@@ -136,18 +134,14 @@ fun LoginScreen(
             verticalArrangement = Arrangement.Center,
         ) {
             if (!addAccountMode) {
-                Image(
-                    painter = painterResource(R.mipmap.ic_launcher_foreground),
-                    contentDescription = null,
-                    modifier = Modifier
-                        .size(96.dp)
-                        .clip(CircleShape),
-                )
-                Text(
-                    "Cloudreve",
-                    style = MaterialTheme.typography.headlineMedium,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
+                Row(
+                    Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(bottom = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CloudreveMark(Modifier.size(44.dp))
+                    Text("Cloudreve", style = MaterialTheme.typography.headlineMedium)
+                }
             }
 
             AnimatedContent(
@@ -177,13 +171,11 @@ private fun PasswordStep(state: LoginUiState, viewModel: LoginViewModel, addAcco
     var showPassword by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(addAccountMode) }
 
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(horizontalAlignment = Alignment.Start) {
         Text(
-            if (addAccountMode) "Connect an additional Cloudreve instance" else "Sign in to your server",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 4.dp, bottom = 22.dp),
+            if (addAccountMode) "Connect to Cloudreve" else "Sign in to your server",
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.padding(bottom = 12.dp),
         )
 
         FormCard {
@@ -384,7 +376,7 @@ private fun SoftField(
     visualTransformation: VisualTransformation = VisualTransformation.None,
     trailing: (@Composable () -> Unit)? = null,
 ) {
-    TextField(
+    OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         label = { Text(label) },
@@ -396,12 +388,10 @@ private fun SoftField(
         keyboardActions = keyboardActions,
         visualTransformation = visualTransformation,
         shape = RoundedCornerShape(12.dp),
-        colors = TextFieldDefaults.colors(
-            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            focusedIndicatorColor = Color.Transparent,
-            unfocusedIndicatorColor = Color.Transparent,
-            disabledIndicatorColor = Color.Transparent,
+        colors = OutlinedTextFieldDefaults.colors(
+            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
         ),
         modifier = modifier.fillMaxWidth(),
     )

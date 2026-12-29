@@ -1,6 +1,7 @@
 package org.cloudreve.android.work
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -72,6 +73,8 @@ object TransferNotifications {
         return NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
 
+    // canPost checks POST_NOTIFICATIONS, and runCatching handles revocation during posting.
+    @SuppressLint("MissingPermission")
     fun notifyIfAllowed(context: Context, notifId: Int, notification: Notification) {
         ensureChannels(context)
         if (!canPost(context)) return
