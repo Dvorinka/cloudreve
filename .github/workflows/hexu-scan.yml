@@ -1,8 +1,6 @@
 name: hexu-scan
 
 on:
-  push:
-    branches: [master]
   pull_request:
   schedule:
     - cron: "17 4 * * 1"
@@ -20,6 +18,7 @@ concurrency:
 jobs:
   hexu-scan:
     runs-on: ubuntu-latest
+    priority: 60
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5

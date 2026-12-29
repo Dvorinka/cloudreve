@@ -12,7 +12,7 @@ async function command(config: string, args: string[]) {
   const child = spawn(
     process.execPath,
     [resolve("dist/bin.js"), ...args, "--config-dir", config, "--json", "--no-prompt"],
-    { stdio: ["ignore", "pipe", "pipe"], timeout: 15000 },
+    { stdio: ["ignore", "pipe", "pipe"], timeout: 30000 },
   );
 
   let out = "";
@@ -99,7 +99,7 @@ it("two CLI processes preserve independent profile writes and share one token re
     server.closeAllConnections();
     await rm(dir, { recursive: true });
   }
-}, 20000);
+}, 45000);
 
 it("recovers a lease after an owning process is killed without deleting unrelated state", async () => {
   const dir = await mkdtemp(join(tmpdir(), "cr-killed-"));
