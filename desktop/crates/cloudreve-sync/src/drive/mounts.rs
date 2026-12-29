@@ -18,7 +18,10 @@ use crate::utils::toast;
 use ::serde::{Deserialize, Serialize};
 use anyhow::{Context, Result};
 use cloudreve_api::api::user::UserApi;
-use cloudreve_api::{Client, ClientConfig, models::user::Token};
+use cloudreve_api::{
+    Client, ClientConfig, EndpointRouter, RouteState, RoutingMode, is_local_endpoint,
+    models::user::Token,
+};
 use notify_debouncer_full::notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
 #[cfg(windows)]
@@ -90,6 +93,30 @@ pub struct DriveConfig {
     /// List of gitignore-style patterns for files/directories to ignore during sync
     #[serde(default)]
     pub ignore_patterns: Vec<String>,
+
+    /// Additional reachable endpoints for the same server instance (for
+    /// example a LAN address alongside the public domain).
+    #[serde(default)]
+    pub alternate_urls: Vec<String>,
+    /// Endpoint selection strategy.
+    #[serde(default)]
+    pub routing_mode: RoutingMode,
+    /// Server `instance_id` pinned from the primary endpoint; required before
+    /// any alternate endpoint is trusted with credentials.
+    #[serde(default)]
+    pub pinned_instance_id: Option<String>,
+    /// Optional per-drive accent color (hex string).
+    #[serde(default)]
+    pub accent_color: Option<String>,
+    /// Currently active endpoint URL (runtime/status field).
+    #[serde(default)]
+    pub active_endpoint: Option<String>,
+    /// Active route kind: "lan" or "public".
+    #[serde(default)]
+    pub route_kind: String,
+    /// Last measured RTT of the active endpoint in milliseconds.
+    #[serde(default)]
+    pub active_rtt_ms: Option<u64>,
 
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
@@ -239,6 +266,8 @@ pub struct Mount {
     conflict_monitor_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
     remote_event_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
     initial_sync_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
+    endpoint_probe_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
+    pub endpoint_router: Arc<EndpointRouter>,
     manager_command_tx: mpsc::UnboundedSender<ManagerCommand>,
     fs_watcher: Mutex<Option<FsWatcher>>,
     pub(crate) sync_lock: Mutex<()>,
@@ -259,10 +288,20 @@ pub struct Mount {
 
 impl Mount {
     pub async fn new(
-        config: DriveConfig,
+        mut config: DriveConfig,
         inventory: Arc<InventoryDb>,
         manager_command_tx: mpsc::UnboundedSender<ManagerCommand>,
     ) -> Self {
+        if config.route_kind.is_empty() {
+            config.route_kind = if is_local_endpoint(&config.instance_url) {
+                "lan".to_string()
+            } else {
+                "public".to_string()
+            };
+        }
+        if config.active_endpoint.is_none() {
+            config.active_endpoint = Some(config.instance_url.clone());
+        }
         // let task_config = TaskManagerConfig {
         //     max_workers: 4,
         //     completed_buffer_size: 100,
@@ -360,6 +399,8 @@ impl Mount {
             conflict_monitor_handle: Arc::new(tokio::sync::Mutex::new(None)),
             remote_event_handle: Arc::new(tokio::sync::Mutex::new(None)),
             initial_sync_handle: Arc::new(tokio::sync::Mutex::new(None)),
+            endpoint_probe_handle: Arc::new(tokio::sync::Mutex::new(None)),
+            endpoint_router: Arc::new(EndpointRouter::new()),
             cr_client: cr_client_arc,
             inventory,
             task_queue,
@@ -378,6 +419,95 @@ impl Mount {
 
     pub async fn get_config(&self) -> DriveConfig {
         self.config.read().await.clone()
+    }
+
+    /// Probe the configured endpoints, update the active client base URL when
+    /// a verified route is selected, and reconnect SSE if the route changed.
+    pub async fn refresh_endpoints(&self, force: bool) -> RouteState {
+        let (primary, alternates, mode, pinned) = {
+            let config = self.config.read().await;
+            (
+                config.instance_url.clone(),
+                config.alternate_urls.clone(),
+                config.routing_mode,
+                config.pinned_instance_id.clone(),
+            )
+        };
+        let state = self
+            .endpoint_router
+            .probe_account(&primary, &alternates, mode, pinned.as_deref(), force)
+            .await;
+
+        let chosen = state.active_endpoint(&primary);
+        let allowed = chosen == primary || self.endpoint_router.is_verified_alternate(&chosen);
+        let active_url = if allowed { chosen } else { primary.clone() };
+        let route_kind = if is_local_endpoint(&active_url) {
+            "lan".to_string()
+        } else {
+            "public".to_string()
+        };
+        let active_rtt = state
+            .probes
+            .iter()
+            .find(|probe| probe.url == active_url)
+            .and_then(|probe| probe.rtt_ms);
+
+        let old_base = self.cr_client.base_url();
+        if old_base != active_url {
+            self.cr_client.set_base_url(&active_url);
+        }
+
+        let pinned_changed = {
+            let mut config = self.config.write().await;
+            let mut pinned_changed = false;
+            if let Some(discovered) = state.pinned_instance_id.as_ref() {
+                if config.pinned_instance_id.as_deref() != Some(discovered.as_str()) {
+                    config.pinned_instance_id = Some(discovered.clone());
+                    pinned_changed = true;
+                }
+            }
+            config.active_endpoint = Some(active_url.clone());
+            config.route_kind = route_kind;
+            config.active_rtt_ms = active_rtt;
+            pinned_changed
+        };
+
+        if old_base != active_url {
+            tracing::info!(
+                target: "drive::endpoints",
+                id = %self.id,
+                from = %old_base,
+                to = %active_url,
+                "Active endpoint switched"
+            );
+            let _ = self.command_tx.send(MountCommand::Reconnect);
+        }
+        if pinned_changed {
+            let _ = self.manager_command_tx.send(ManagerCommand::PersistConfig);
+        }
+        state
+    }
+
+    /// Spawn the background endpoint probe loop (initial probe + periodic).
+    pub async fn spawn_endpoint_probe_task(self: &Arc<Self>) {
+        let mount = self.clone();
+        let mount_id = self.id.clone();
+        let handle = spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(60));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                let state = mount.refresh_endpoints(false).await;
+                tracing::debug!(
+                    target: "drive::endpoints",
+                    id = %mount_id,
+                    active = %state.active_url,
+                    kind = state.route_kind(),
+                    "Endpoint probe completed"
+                );
+            }
+        });
+        *self.endpoint_probe_handle.lock().await = Some(handle);
     }
 
     /// Get the sync path for the drive
@@ -1044,6 +1174,13 @@ impl Mount {
             let _ = handle.await;
         }
 
+        // Stop the endpoint probe task
+        if let Some(handle) = self.endpoint_probe_handle.lock().await.take() {
+            tracing::debug!(target: "drive::mounts", id=%self.id, "Stopping endpoint probe task");
+            handle.abort();
+            let _ = handle.await;
+        }
+
         // Stop the props refresh task
         if let Some(handle) = self.props_refresh_handle.lock().await.take() {
             tracing::debug!(target: "drive::mounts", id=%self.id, "Stopping props refresh task");
@@ -1303,6 +1440,13 @@ mod tests {
             sync_root_id: None,
             package_identity_registered: false,
             ignore_patterns: vec![],
+            alternate_urls: vec![],
+            routing_mode: RoutingMode::Auto,
+            pinned_instance_id: None,
+            accent_color: None,
+            active_endpoint: None,
+            route_kind: String::new(),
+            active_rtt_ms: None,
             extra: HashMap::new(),
         };
 
@@ -1361,6 +1505,13 @@ mod tests {
             sync_root_id: None,
             package_identity_registered: false,
             ignore_patterns: vec![],
+            alternate_urls: vec![],
+            routing_mode: RoutingMode::Auto,
+            pinned_instance_id: None,
+            accent_color: None,
+            active_endpoint: None,
+            route_kind: String::new(),
+            active_rtt_ms: None,
             extra: HashMap::new(),
         }
     }

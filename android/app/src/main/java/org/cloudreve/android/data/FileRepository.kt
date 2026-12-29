@@ -1,22 +1,41 @@
 package org.cloudreve.android.data
 
+import android.os.SystemClock
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody
 import org.cloudreve.android.api.ApiClient
+import org.cloudreve.android.network.sameOrigin
 import org.cloudreve.android.api.CapacityResponse
 import org.cloudreve.android.api.CreateFileRequest
 import org.cloudreve.android.api.CreateUploadSessionRequest
 import org.cloudreve.android.api.DeleteFileRequest
 import org.cloudreve.android.api.FileObject
 import org.cloudreve.android.api.FileUrlRequest
+import org.cloudreve.android.api.FolderView
 import org.cloudreve.android.api.ListFileResponse
+import org.cloudreve.android.api.PatchViewRequest
+import org.cloudreve.android.api.MetadataPatch
 import org.cloudreve.android.api.MoveFileRequest
+import org.cloudreve.android.api.PatchMetadataRequest
 import org.cloudreve.android.api.RenameFileRequest
 import org.cloudreve.android.api.RestoreFileRequest
 import org.cloudreve.android.api.ShareCreateRequest
 import org.cloudreve.android.api.UploadSessionResponse
 import org.cloudreve.android.util.CrUri
 import kotlinx.coroutines.ensureActive
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.cloudreve.android.api.ArchiveListResponse
+import org.cloudreve.android.api.ArchiveWorkflowRequest
+import org.cloudreve.android.api.BatchDeleteShareRequest
+import org.cloudreve.android.api.ExplorerSiteConfig
+import org.cloudreve.android.api.ListShareResponse
+import org.cloudreve.android.api.RemoteDownloadRequest
+import org.cloudreve.android.api.ShareItem
+import org.cloudreve.android.api.TaskItem
+import org.cloudreve.android.api.TaskListResponse
+import org.cloudreve.android.api.VersionActionRequest
+import org.cloudreve.android.api.ViewerSessionRequest
+import org.cloudreve.android.api.ViewerSessionResponse
 import retrofit2.Response
 import java.io.File
 
@@ -62,6 +81,7 @@ class FileRepository(private val api: ApiClient) {
         orderBy: String? = null,
         orderDirection: String? = null,
         pageSize: Int = 50,
+        preferView: Boolean = false,
     ): ListFileResponse =
         api.service().listFiles(
             uri = uri,
@@ -69,7 +89,12 @@ class FileRepository(private val api: ApiClient) {
             nextPageToken = pageToken,
             orderBy = orderBy,
             orderDirection = orderDirection,
+            preferView = true.takeIf { preferView },
         ).unwrap()
+
+    suspend fun patchView(uri: String, fields: FolderView) {
+        api.service().patchView(PatchViewRequest(uri, fields)).unwrapEmpty()
+    }
 
     suspend fun downloadUrl(uri: String, archive: Boolean = false): String = signedUrl(uri, download = true, archive = archive)
 
@@ -100,17 +125,9 @@ class FileRepository(private val api: ApiClient) {
      * CDN or a LAN-only name the client can legitimately reach.
      */
     private suspend fun reachableUrl(url: String): String {
-        val parsed = runCatching { java.net.URI(url) }.getOrNull() ?: return url
-        val loopback = parsed.host == null ||
-            parsed.host.equals("localhost", true) ||
-            parsed.host.startsWith("127.") ||
-            parsed.host == "::1" || parsed.host == "0.0.0.0"
-        if (!loopback) return url
-        val base = runCatching { java.net.URI(api.serverBase()) }.getOrNull() ?: return url
-        return java.net.URI(
-            base.scheme, parsed.userInfo, base.host, base.port,
-            parsed.path, parsed.query, parsed.fragment,
-        ).toString()
+        val primary = api.primaryUrlNow()
+        val active = api.activeBaseUrlNow()
+        return rewriteReachableUrl(url, primaryUrl = primary, activeUrl = active)
     }
 
     suspend fun download(url: String) = api.service().download(url)
@@ -121,17 +138,18 @@ class FileRepository(private val api: ApiClient) {
      * Cooperative with coroutine cancellation between buffers.
      */
     suspend fun downloadToFile(url: String, dest: File, onProgress: (Long, Long) -> Unit = { _, _ -> }) {
+        val started = SystemClock.elapsedRealtime()
         val resp = api.service().download(url)
         if (!resp.isSuccessful) throw ApiException(resp.code(), "Download failed: HTTP ${resp.code()}")
         val body = resp.body() ?: throw ApiException(-1, "Empty download")
         val total = body.contentLength()
         dest.parentFile?.mkdirs()
         val part = File(dest.path + ".part")
+        var copied = 0L
         try {
             body.byteStream().use { input ->
                 java.io.FileOutputStream(part).use { out ->
                     val buffer = ByteArray(256 * 1024)
-                    var copied = 0L
                     while (true) {
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         val n = input.read(buffer)
@@ -143,6 +161,7 @@ class FileRepository(private val api: ApiClient) {
                 }
             }
             if (!part.renameTo(dest)) throw ApiException(-1, "Could not save ${dest.name}")
+            api.recordTransfer(url, copied, SystemClock.elapsedRealtime() - started)
         } finally {
             part.delete()
         }
@@ -150,26 +169,215 @@ class FileRepository(private val api: ApiClient) {
 
     /** Resolves a thumbnail URL for the file, or null when none exists. */
     suspend fun thumbUrl(uri: String): String? =
-        runCatching { api.service().thumb(uri).unwrap().url }.getOrNull()
+        runCatching { api.service().thumb(uri).unwrap().url }
+            .getOrNull()
+            ?.let { reachableUrl(it) }
 
     /**
-     * Creates a share link. [expireSeconds] 0 = never; [password] empty = public.
-     * Mirrors the web app's link format: the password rides along as a path
-     * segment so the recipient does not have to type it.
+     * Creates a share link with full collaboration/privacy options.
+     * Always emits the public primary URL so LAN-connected devices never share
+     * unreachable private IP links.
      */
-    suspend fun createShare(uri: String, password: String = "", expireSeconds: Int = 0, downloads: Int = 0): String {
+    suspend fun createShare(
+        uri: String? = null,
+        uris: List<String>? = null,
+        password: String = "",
+        expireSeconds: Int = 0,
+        downloads: Int = 0,
+        allowUpload: Boolean = false,
+        allowEdit: Boolean = false,
+        previewOnly: Boolean = false,
+        uploadOnly: Boolean = false,
+        showReadme: Boolean = false,
+        hideReadme: Boolean = false,
+        note: String = "",
+        listedPublicly: Boolean = false,
+        slug: String? = null,
+    ): String {
         val link = api.service().createShare(
-            ShareCreateRequest(uri = uri, password = password, expire = expireSeconds, downloads = downloads, isPrivate = password.isNotEmpty())
+            ShareCreateRequest(
+                uri = uri,
+                uris = uris,
+                password = password,
+                expire = expireSeconds,
+                downloads = downloads,
+                isPrivate = password.isNotEmpty(),
+                allowUpload = allowUpload,
+                allowEdit = allowEdit,
+                previewOnly = previewOnly,
+                uploadOnly = uploadOnly,
+                showReadme = showReadme,
+                hideReadme = hideReadme,
+                note = note,
+                listedPublicly = listedPublicly,
+                slug = slug,
+            ),
         ).unwrap()
-        // PUT /share answers with the complete URL (`…/s/<id>[/<password>]`); older
-        // builds of this client assumed a bare id and produced a doubled URL.
-        if (link.startsWith("http")) return link
-        val base = api.serverBase().trimEnd('/')
+        return normalizeShareLink(link, password)
+    }
+
+    suspend fun editShare(
+        id: String,
+        uri: String,
+        password: String = "",
+        expireSeconds: Int = 0,
+        downloads: Int = 0,
+        allowUpload: Boolean = false,
+        allowEdit: Boolean = false,
+        previewOnly: Boolean = false,
+        uploadOnly: Boolean = false,
+        showReadme: Boolean = false,
+        hideReadme: Boolean = false,
+        note: String = "",
+        listedPublicly: Boolean = false,
+        slug: String? = null,
+    ): String {
+        val link = api.service().editShare(
+            id = id,
+            request = ShareCreateRequest(
+                uri = uri,
+                password = password,
+                expire = expireSeconds,
+                downloads = downloads,
+                isPrivate = password.isNotEmpty(),
+                allowUpload = allowUpload,
+                allowEdit = allowEdit,
+                previewOnly = previewOnly,
+                uploadOnly = uploadOnly,
+                showReadme = showReadme,
+                hideReadme = hideReadme,
+                note = note,
+                listedPublicly = listedPublicly,
+                slug = slug,
+            ),
+        ).unwrap()
+        return normalizeShareLink(link, password)
+    }
+
+    suspend fun listShares(
+        pageToken: String? = null,
+        orderBy: String = "created_at",
+        orderDirection: String = "desc",
+        pageSize: Int = 50,
+    ): ListShareResponse {
+        val res = api.service().listShares(
+            pageSize = pageSize,
+            orderBy = orderBy,
+            orderDirection = orderDirection,
+            nextPageToken = pageToken,
+        ).unwrap()
+        val primary = api.primaryUrlNow().trimEnd('/')
+        val active = api.activeBaseUrlNow().trimEnd('/')
+        return res.copy(
+            shares = res.shares.map { share ->
+                if (share.url.startsWith("http")) {
+                    share.copy(url = rewriteShareUrlToPrimary(share.url, primary, active))
+                } else share
+            },
+        )
+    }
+
+    suspend fun deleteShare(id: String) {
+        api.service().deleteShare(id).unwrapEmpty()
+    }
+
+    suspend fun deleteShares(ids: List<String>) {
+        if (ids.isEmpty()) return
+        api.service().batchDeleteShares(BatchDeleteShareRequest(ids)).unwrapEmpty()
+    }
+
+    private suspend fun normalizeShareLink(link: String, password: String): String {
+        val primary = api.primaryUrlNow().trimEnd('/')
+        val active = api.activeBaseUrlNow().trimEnd('/')
+        if (link.startsWith("http")) {
+            return rewriteShareUrlToPrimary(link, primaryUrl = primary, activeUrl = active)
+        }
+        val base = primary.ifEmpty { active }
         return if (password.isEmpty()) "$base/s/$link" else "$base/s/$link/$password"
     }
 
     suspend fun mkdir(uri: String) {
         api.service().createFile(CreateFileRequest(uri = uri, type = "folder")).unwrapEmpty()
+    }
+
+    suspend fun createEmptyFile(uri: String): FileObject? =
+        api.service().createFile(CreateFileRequest(uri = uri, type = "file", errOnConflict = true)).let { resp ->
+            if (!resp.isSuccessful) throw ApiException(resp.code(), "HTTP ${resp.code()}")
+            val body = resp.body() ?: throw ApiException(-1, "Empty response")
+            if (body.code != 0) throw ApiException(body.code, body.msg.ifEmpty { "API error ${body.code}" })
+            body.data
+        }
+
+    suspend fun saveFileContent(uri: String, content: String, previousEntity: String = ""): FileObject? {
+        val body = content.toByteArray(Charsets.UTF_8).toRequestBody("text/plain; charset=utf-8".toMediaTypeOrNull())
+        val resp = api.service().putFileContent(
+            uri = uri,
+            previous = previousEntity.takeIf { it.isNotBlank() },
+            body = body,
+        )
+        if (!resp.isSuccessful) throw ApiException(resp.code(), "HTTP ${resp.code()}")
+        val envelope = resp.body() ?: throw ApiException(-1, "Empty response")
+        if (envelope.code != 0) throw ApiException(envelope.code, envelope.msg.ifEmpty { "API error ${envelope.code}" })
+        return envelope.data
+    }
+
+    suspend fun fileInfoExtended(uri: String): FileObject =
+        api.service().fileInfo(uri, extended = true).unwrap()
+
+    suspend fun setCurrentVersion(uri: String, version: String) {
+        api.service().setCurrentVersion(VersionActionRequest(uri = uri, version = version)).unwrapEmpty()
+    }
+
+    suspend fun deleteVersion(uri: String, version: String) {
+        api.service().deleteVersion(VersionActionRequest(uri = uri, version = version)).unwrapEmpty()
+    }
+
+    suspend fun listArchive(uri: String, encoding: String? = null): ArchiveListResponse =
+        api.service().listArchive(uri = uri, textEncoding = encoding?.takeIf { it.isNotBlank() }).unwrap()
+
+    suspend fun createArchiveTask(src: List<String>, dst: String, encoding: String = ""): TaskItem =
+        api.service().createArchiveTask(ArchiveWorkflowRequest(src = src, dst = dst, encoding = encoding)).unwrap()
+
+    suspend fun createExtractTask(src: String, dst: String, encoding: String = "", password: String = ""): TaskItem =
+        api.service().createExtractTask(
+            ArchiveWorkflowRequest(src = listOf(src), dst = dst, encoding = encoding, password = password),
+        ).unwrap()
+
+    suspend fun createRemoteDownload(urls: List<String>, dst: String, fileName: String = ""): TaskItem =
+        api.service().createRemoteDownload(
+            RemoteDownloadRequest(src = urls, dst = dst, fileName = fileName),
+        ).unwrap()
+
+    suspend fun listTasks(category: String = "general", pageSize: Int = 30, pageToken: String? = null): TaskListResponse =
+        api.service().listTasks(pageSize = pageSize, category = category, nextPageToken = pageToken).unwrap()
+
+    suspend fun retryTask(id: String) {
+        api.service().retryTask(id).unwrapEmpty()
+    }
+
+    suspend fun cancelTask(id: String) {
+        api.service().cancelTask(id).unwrapEmpty()
+    }
+
+    suspend fun deleteTask(id: String) {
+        api.service().deleteTask(id).unwrapEmpty()
+    }
+
+    suspend fun emptyTrash() {
+        api.service().emptyTrash().unwrapEmpty()
+    }
+
+    suspend fun explorerSiteConfig(): ExplorerSiteConfig? =
+        runCatching { api.service().explorerSiteConfig().unwrap() }.getOrNull()
+
+    suspend fun createViewerSession(uri: String, viewerId: String, version: String = ""): ViewerSessionResponse =
+        api.service().createViewerSession(
+            ViewerSessionRequest(uri = uri, version = version, viewerId = viewerId, preferredAction = "view"),
+        ).unwrap()
+
+    suspend fun setFolderColor(uri: String, color: String?) {
+        val patch = MetadataPatch(FileObject.METADATA_ICON_COLOR, color.orEmpty(), remove = color == null)
+        api.service().patchMetadata(PatchMetadataRequest(listOf(uri), listOf(patch))).unwrapEmpty()
     }
 
     suspend fun rename(uri: String, newName: String) {
@@ -308,6 +516,8 @@ class FileRepository(private val api: ApiClient) {
         val totalChunks = ((localFile.length() + chunkSize - 1) / chunkSize).toInt().coerceAtLeast(1)
         val svc = api.service()
         var sent = 0L
+        val uploadStarted = SystemClock.elapsedRealtime()
+        var lastTarget = ""
         localFile.inputStream().buffered().use { input ->
             val buffer = ByteArray(chunkSize.coerceAtMost(64L * 1024 * 1024).toInt())
             for (index in 0 until totalChunks) {
@@ -319,6 +529,7 @@ class FileRepository(private val api: ApiClient) {
                     if (index >= urls!!.size) break
                     resolveUrl(urls[index])
                 }
+                lastTarget = target
                 val chunkStart = sent
                 val body = ProgressRequestBody(buffer, read, mime.toMediaTypeOrNull()) { written ->
                     onProgress(chunkStart + written, localFile.length())
@@ -345,6 +556,9 @@ class FileRepository(private val api: ApiClient) {
                 throw ApiException(resp.code(), "Upload completion failed: HTTP ${resp.code()}")
             }
             resp.body()?.close()
+        }
+        if (lastTarget.isNotEmpty()) {
+            api.recordTransfer(lastTarget, sent, SystemClock.elapsedRealtime() - uploadStarted)
         }
         return session
     }
@@ -389,12 +603,68 @@ class FileRepository(private val api: ApiClient) {
     }
 
     private suspend fun resolveUrl(url: String): String {
-        if (url.startsWith("http")) return url
+        if (url.startsWith("http")) return reachableUrl(url)
         return session_serverBase() + url
     }
 
     private suspend fun session_serverBase(): String {
-        val base = api.serverBase()
+        val base = api.activeBaseUrlNow()
         return if (base.endsWith('/')) base.dropLast(1) else base
+    }
+
+    companion object {
+        /**
+         * Rewrites loopback URLs and internal-proxy Cloudreve content/thumbnail
+         * URLs onto the verified [activeUrl]. External hosts (S3, OneDrive, OSS,
+         * CDNs) are always returned untouched.
+         */
+        fun rewriteReachableUrl(url: String, primaryUrl: String, activeUrl: String): String {
+            val parsed = runCatching { java.net.URI(url) }.getOrNull() ?: return url
+            val base = runCatching { java.net.URI(activeUrl.ifBlank { primaryUrl }) }.getOrNull() ?: return url
+            val host = parsed.host
+            val isLoopback = host == null ||
+                host.equals("localhost", true) ||
+                host.startsWith("127.") ||
+                host == "::1" ||
+                host == "0.0.0.0"
+            if (isLoopback) {
+                return java.net.URI(
+                    base.scheme, parsed.userInfo, base.host, base.port,
+                    parsed.path, parsed.query, parsed.fragment,
+                ).toString()
+            }
+            val path = parsed.path.orEmpty()
+            val isInternalProxy = path.startsWith("/api/v4/file/content") || path.startsWith("/api/v4/file/thumb")
+            if (
+                isInternalProxy &&
+                primaryUrl.isNotBlank() &&
+                activeUrl.isNotBlank() &&
+                !sameOrigin(primaryUrl, activeUrl) &&
+                sameOrigin(url, primaryUrl)
+            ) {
+                return java.net.URI(
+                    base.scheme, parsed.userInfo, base.host, base.port,
+                    parsed.path, parsed.query, parsed.fragment,
+                ).toString()
+            }
+            return url
+        }
+
+        /**
+         * Ensures share links emitted while connected over a LAN endpoint always
+         * point at the public [primaryUrl].
+         */
+        fun rewriteShareUrlToPrimary(link: String, primaryUrl: String, activeUrl: String): String {
+            if (primaryUrl.isBlank() || activeUrl.isBlank() || sameOrigin(primaryUrl, activeUrl)) {
+                return link
+            }
+            if (!sameOrigin(link, activeUrl)) return link
+            val parsed = runCatching { java.net.URI(link) }.getOrNull() ?: return link
+            val primary = runCatching { java.net.URI(primaryUrl) }.getOrNull() ?: return link
+            return java.net.URI(
+                primary.scheme, parsed.userInfo, primary.host, primary.port,
+                parsed.path, parsed.query, parsed.fragment,
+            ).toString()
+        }
     }
 }

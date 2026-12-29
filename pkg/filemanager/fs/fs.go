@@ -101,8 +101,8 @@ type (
 		GetFileFromDirectLink(ctx context.Context, dl *ent.DirectLink) (File, error)
 		// TraverseFile traverses a file to its root file, return the file with linked root.
 		TraverseFile(ctx context.Context, fileID int) (File, error)
-		// PatchProps patches the props of a file.
-		PatchProps(ctx context.Context, uri *URI, props *types.FileProps, delete bool) error
+		// PatchView replaces the view, or merges fields when supplied.
+		PatchView(ctx context.Context, uri *URI, view *types.ExplorerView, fields *ViewFields) error
 	}
 
 	UploadManager interface {

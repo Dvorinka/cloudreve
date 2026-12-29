@@ -133,6 +133,13 @@ const fixtures: Record<string, unknown> = {
   mkdir: { ...file, type: 1 },
   mv: { uri: file.path },
   "profile add": { profile: "work" },
+  "profile endpoints": {
+    profile: "work",
+    endpoint: "https://files.example",
+    alternateEndpoints: [],
+    routingMode: "auto",
+    pinnedInstanceId: null,
+  },
   "profile use": { profile: "work" },
   "profile remove": { profile: "work" },
   "profile list": {
@@ -151,6 +158,11 @@ const fixtures: Record<string, unknown> = {
     version: "4.18.0",
     isPro: false,
     auth: { password_enabled: true },
+  },
+  view: {
+    uri: "cloudreve://my/Documents",
+    view_sync: false,
+    view: { page_size: 100, order: "name", order_direction: "asc", view: "grid" },
   },
   "share create": { url: share.url },
   "share update": { url: share.url },
@@ -316,6 +328,27 @@ describe("human command presentation", () => {
     expect(renderHuman("edit", { changed: false })).toBe("No changes saved.\n");
     expect(renderHuman("auth status", {})).toContain("Signed out");
     expect(renderHuman("diagnostics", {})).toContain("Not checked");
+
+    expect(
+      renderHuman("diagnostics", {
+        profile: { name: "test", routingMode: "prefer-local" },
+        route: {
+          activeEndpoint: "http://10.0.0.10:5212",
+          pinnedInstanceId: "inst-1",
+          probes: [
+            {
+              endpoint: "http://10.0.0.10:5212",
+              isLocal: true,
+              reachable: true,
+              rttMs: 2,
+              instanceMatched: true,
+            },
+          ],
+        },
+      }),
+    ).toContain("http://10.0.0.10:5212");
+
+    expect(renderHuman("profile endpoints", { profile: "test" })).toContain("Endpoints updated.");
     expect(renderHuman("server info", { isPro: true })).toContain("Pro");
   });
 

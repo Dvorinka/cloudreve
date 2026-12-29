@@ -12,7 +12,7 @@ import (
 	"github.com/samber/lo"
 )
 
-func (f *DBFS) PatchProps(ctx context.Context, uri *fs.URI, props *types.FileProps, delete bool) error {
+func (f *DBFS) PatchView(ctx context.Context, uri *fs.URI, view *types.ExplorerView, fields *fs.ViewFields) error {
 	navigator, err := f.getNavigator(ctx, uri, NavigatorCapabilityModifyProps, NavigatorCapabilityLockFile)
 	if err != nil {
 		return err
@@ -35,19 +35,25 @@ func (f *DBFS) PatchProps(ctx context.Context, uri *fs.URI, props *types.FilePro
 		return err
 	}
 
-	currentProps := target.Model.Props
-	if currentProps == nil {
-		currentProps = &types.FileProps{}
-	}
-
-	if props.View != nil {
-		if delete {
-			currentProps.View = nil
-		} else {
-			currentProps.View = props.View
+	if fields != nil {
+		if target.OwnerID() != f.user.ID || target.Type() != types.FileTypeFolder || target.IsSymbolic() {
+			return fs.ErrNotSupportedAction
 		}
+		// Path resolution precedes locking. Re-read the folder under the lock
+		// so a just-completed change from another client is included.
+		latest, err := f.fileClient.GetByID(ctx, target.ID())
+		if err != nil {
+			return serializer.NewError(serializer.CodeDBError, "failed to load folder view", err)
+		}
+		target.Model = latest
+		effective := f.effectiveView(ctx, navigator, uri, target)
+		if effective == nil || (f.user.Settings != nil && f.user.Settings.DisableViewSync) {
+			return fs.ErrNotSupportedAction
+		}
+		view = fields.Apply(*effective)
 	}
 
+	currentProps := &types.FileProps{View: view}
 	if _, err := f.fileClient.UpdateProps(ctx, target.Model, currentProps); err != nil {
 		return serializer.NewError(serializer.CodeDBError, "failed to update file props", err)
 	}

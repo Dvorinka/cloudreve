@@ -293,6 +293,7 @@ impl Mount {
             anyhow::bail!("HTTP request failed with status: {}", response.status());
         }
 
+        let transfer_started = std::time::Instant::now();
         // Stream the response and write in 4KB-aligned chunks
         let mut stream = response.bytes_stream();
         let mut current_offset = range.start;
@@ -345,6 +346,12 @@ impl Mount {
             bytes_transferred = bytes_transferred,
             total = total_bytes,
             "Fetch data progress"
+        );
+
+        self.endpoint_router.record_transfer_sample(
+            &self.cr_client.base_url(),
+            bytes_transferred,
+            transfer_started.elapsed().as_millis() as u64,
         );
 
         tracing::info!(
@@ -573,6 +580,7 @@ impl Mount {
                 order_by: None,
                 order_direction: None,
                 next_page_token: None,
+                prefer_view: None,
             })
             .await?)
     }
@@ -2057,6 +2065,13 @@ mod tests {
             sync_root_id: None,
             package_identity_registered: false,
             ignore_patterns: vec![],
+            alternate_urls: vec![],
+            routing_mode: cloudreve_api::RoutingMode::Auto,
+            pinned_instance_id: None,
+            accent_color: None,
+            active_endpoint: None,
+            route_kind: String::new(),
+            active_rtt_ms: None,
             extra: HashMap::new(),
         };
 

@@ -48,6 +48,7 @@ const expected = [
   "mkdir",
   "mv",
   "profile add",
+  "profile endpoints",
   "profile list",
   "profile remove",
   "profile use",
@@ -81,6 +82,7 @@ const expected = [
   "version delete",
   "version list",
   "version promote",
+  "view",
   "watch",
   "webdav create",
   "webdav list",
@@ -150,14 +152,11 @@ const retired = [
   "share public",
   "share resolve",
   "share revoke-many",
-  "view get",
-  "view reset",
-  "view set",
   "viewer list",
   "viewer session",
 ] as const;
 
-it("exposes exactly the declared 85 command paths", () => {
+it("exposes exactly the declared 87 command paths", () => {
   expect(commandPaths().sort()).toEqual([...expected]);
 });
 

@@ -171,6 +171,13 @@ pub async fn add_drive(
         sync_root_id: None,
         package_identity_registered: false,
         ignore_patterns: Vec::new(),
+        alternate_urls: Vec::new(),
+        routing_mode: cloudreve_sync::RoutingMode::Auto,
+        pinned_instance_id: None,
+        accent_color: None,
+        active_endpoint: None,
+        route_kind: String::new(),
+        active_rtt_ms: None,
         extra: Default::default(),
     };
 
@@ -270,6 +277,66 @@ pub async fn set_ignore_patterns(
         .await
         .map_err(|e| e.to_string())?;
 
+    Ok(())
+}
+
+/// Update endpoint routing settings for a drive and apply them immediately.
+#[tauri::command]
+pub async fn update_drive_endpoints(
+    state: State<'_, AppStateHandle>,
+    drive_id: String,
+    primary_url: Option<String>,
+    alternate_urls: Vec<String>,
+    routing_mode: cloudreve_sync::RoutingMode,
+) -> CommandResult<cloudreve_sync::RouteState> {
+    let app_state = state.require().await?;
+    let route_state = app_state
+        .drive_manager
+        .update_drive_endpoints(&drive_id, primary_url, alternate_urls, routing_mode)
+        .await
+        .map_err(|e| e.to_string())?;
+    app_state
+        .drive_manager
+        .persist()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(route_state)
+}
+
+/// Probe endpoint reachability and route selection without persisting changes.
+#[tauri::command]
+pub async fn test_drive_endpoints(
+    state: State<'_, AppStateHandle>,
+    drive_id: String,
+    alternate_urls: Option<Vec<String>>,
+    routing_mode: Option<cloudreve_sync::RoutingMode>,
+) -> CommandResult<cloudreve_sync::RouteState> {
+    let app_state = state.require().await?;
+    app_state
+        .drive_manager
+        .test_drive_endpoints(&drive_id, alternate_urls, routing_mode)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Set or clear the per-drive accent color.
+#[tauri::command]
+pub async fn set_drive_accent(
+    state: State<'_, AppStateHandle>,
+    drive_id: String,
+    accent_color: Option<String>,
+) -> CommandResult<()> {
+    let app_state = state.require().await?;
+    app_state
+        .drive_manager
+        .set_drive_accent(&drive_id, accent_color)
+        .await
+        .map_err(|e| e.to_string())?;
+    app_state
+        .drive_manager
+        .persist()
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 

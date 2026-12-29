@@ -35,12 +35,20 @@ class FileKindAndCategoryTest {
     @Test
     fun `preview kinds`() {
         assertEquals(PreviewKind.IMAGE, previewKindOf(file("a.webp")))
+        assertEquals(PreviewKind.SVG, previewKindOf(file("logo.svg")))
         assertNull(previewKindOf(file("raw.cr2")))               // image kind but not a raster the viewer decodes
         assertEquals(PreviewKind.VIDEO, previewKindOf(file("clip.mkv")))
+        assertEquals(PreviewKind.AUDIO, previewKindOf(file("track.mp3")))
         assertEquals(PreviewKind.PDF, previewKindOf(file("doc.pdf")))
-        assertEquals(PreviewKind.TEXT, previewKindOf(file("notes.md")))
-        assertNull(previewKindOf(file("notes.md", size = 3L * 1024 * 1024)))  // too big for inline text
-        assertNull(previewKindOf(file("slides.pptx")))
+        assertEquals(PreviewKind.MARKDOWN, previewKindOf(file("notes.md")))
+        assertEquals(PreviewKind.CSV, previewKindOf(file("table.csv")))
+        assertEquals(PreviewKind.HTML, previewKindOf(file("index.html")))
+        assertEquals(PreviewKind.ARCHIVE, previewKindOf(file("bundle.zip")))
+        assertEquals(PreviewKind.TEXT, previewKindOf(file("notes.txt")))
+        assertEquals(PreviewKind.TEXT, previewKindOf(file("Main.kt")))
+        assertNull(previewKindOf(file("notes.md", size = 3L * 1024 * 1024)))  // too big for inline preview
+        assertNull(previewKindOf(file("notes.txt", size = 3L * 1024 * 1024)))
+        assertEquals(PreviewKind.OFFICE, previewKindOf(file("slides.pptx")))
     }
 
     @Test

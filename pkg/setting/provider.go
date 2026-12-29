@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -1236,8 +1237,66 @@ func (s *settingProvider) DownloadCDNShuffle(ctx context.Context) bool {
 	return s.getBoolean(ctx, "download_cdn_shuffle", false)
 }
 
+// isPrivateOrLocalHost reports whether host is a loopback, RFC1918, CGNAT
+// mesh (NetBird/Tailscale), link-local, or mDNS/local-suffix host.
+func isPrivateOrLocalHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if strings.HasPrefix(h, "[") {
+		if end := strings.Index(h, "]"); end > 0 {
+			h = h[1:end]
+		}
+	} else if net.ParseIP(h) == nil {
+		if hostPart, _, err := net.SplitHostPort(h); err == nil {
+			h = strings.ToLower(hostPart)
+		}
+	}
+	if h == "" {
+		return false
+	}
+	if h == "localhost" || strings.HasSuffix(h, ".local") ||
+		strings.HasSuffix(h, ".lan") || strings.HasSuffix(h, ".home.arpa") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	if ip == nil {
+		return false
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		a, b := ip4[0], ip4[1]
+		return a == 10 ||
+			a == 127 ||
+			(a == 172 && b >= 16 && b <= 31) ||
+			(a == 192 && b == 168) ||
+			(a == 100 && b >= 64 && b <= 127) ||
+			(a == 169 && b == 254)
+	}
+	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsPrivate()
+}
+
+// isPrivateSiteURLRequestHost returns true when the request arrived via a
+// non-primary site URL whose hostname is private/LAN, so CDN routes must be
+// bypassed in favour of that LAN site URL.
+func (s *settingProvider) isPrivateSiteURLRequestHost(ctx context.Context) bool {
+	reqInfo := requestinfo.RequestInfoFromContext(ctx)
+	if reqInfo == nil || reqInfo.Host == "" {
+		return false
+	}
+	for i, u := range s.AllSiteURLs(ctx) {
+		if i == 0 || u == nil {
+			continue
+		}
+		if u.Host == reqInfo.Host && isPrivateOrLocalHost(u.Hostname()) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *settingProvider) DownloadURLBase(ctx context.Context) *url.URL {
 	if _, pinned := ctx.Value(UseFirstSiteUrlCtxKey{}).(bool); pinned {
+		return s.SiteURL(ctx)
+	}
+	if s.isPrivateSiteURLRequestHost(ctx) {
 		return s.SiteURL(ctx)
 	}
 	if !s.DownloadCDNShuffle(ctx) {
@@ -1262,11 +1321,17 @@ func (s *settingProvider) PreviewURLBase(ctx context.Context) *url.URL {
 	if _, pinned := ctx.Value(UseFirstSiteUrlCtxKey{}).(bool); pinned {
 		return s.SiteURL(ctx)
 	}
+	if s.isPrivateSiteURLRequestHost(ctx) {
+		return s.SiteURL(ctx)
+	}
 	return s.routeBaseOrSite(ctx, s.PreviewCDNRoutes(ctx))
 }
 
 func (s *settingProvider) MediaURLBase(ctx context.Context) *url.URL {
 	if _, pinned := ctx.Value(UseFirstSiteUrlCtxKey{}).(bool); pinned {
+		return s.SiteURL(ctx)
+	}
+	if s.isPrivateSiteURLRequestHost(ctx) {
 		return s.SiteURL(ctx)
 	}
 	if routes := s.MediaCDNRoutes(ctx); len(routes) > 0 {

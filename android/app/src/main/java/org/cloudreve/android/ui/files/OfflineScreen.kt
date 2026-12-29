@@ -4,10 +4,11 @@ import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,29 +22,29 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.outlined.OfflinePin
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.OfflinePin
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -62,125 +64,185 @@ import androidx.core.content.FileProvider
 import coil.compose.SubcomposeAsyncImage
 import org.cloudreve.android.R
 import org.cloudreve.android.api.FileObject
+import org.cloudreve.android.data.DownloadBadgeState
+import org.cloudreve.android.data.DownloadedEntry
+import org.cloudreve.android.data.DriveAccount
 import org.cloudreve.android.data.FavoriteEntry
 import java.io.File
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
 
+private enum class SavedFilter { ALL, DOWNLOADED, OFFLINE }
+
+private data class SavedItem(
+    val key: String,
+    val accountId: String,
+    val name: String,
+    val path: String,
+    val size: Long,
+    val savedAt: Long,
+    val remoteUpdatedAt: String,
+    val badge: DownloadBadgeState,
+    val favorite: FavoriteEntry? = null,
+    val downloaded: DownloadedEntry? = null,
+)
+
 /**
- * Files kept on the device. Same row shape as a folder listing, but the
- * thumbnail comes from the local copy and the menu is about the copy:
- * share, re-download, or remove it from the device.
+ * Unified Downloads & Offline Hub combining files pinned for offline use and
+ * files downloaded to device memory across all connected drives.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OfflineScreen(
     favorites: List<FavoriteEntry>,
+    downloads: List<DownloadedEntry> = emptyList(),
+    accounts: List<DriveAccount> = emptyList(),
+    showBack: Boolean = true,
+    onOpenMenu: (() -> Unit)? = null,
     onBack: () -> Unit,
-    onOpen: (FavoriteEntry) -> Unit,
-    onRefresh: (FavoriteEntry) -> Unit,
+    onOpenFavorite: (FavoriteEntry) -> Unit,
+    onOpenDownload: (DownloadedEntry) -> Unit = {},
+    onRefreshFavorite: (FavoriteEntry) -> Unit,
     onRefreshAll: () -> Unit = {},
-    onRemove: (FavoriteEntry) -> Unit,
+    onRemoveFavorite: (FavoriteEntry) -> Unit,
+    onRemoveDownload: (DownloadedEntry) -> Unit = {},
     snackbarHostState: SnackbarHostState? = null,
 ) {
-    BackHandler(onBack = onBack)
+    if (showBack) BackHandler(onBack = onBack)
     var query by remember { mutableStateOf("") }
-    val filtered = remember(favorites, query) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) favorites else favorites.filter { it.name.lowercase().contains(q) }
-    }
-    val totalBytes = favorites.sumOf { it.size }
+    var filter by remember { mutableStateOf(SavedFilter.ALL) }
 
-    Surface(Modifier.fillMaxSize()) {
+    val accountMap = remember(accounts) { accounts.associateBy { it.id } }
+    val showAccountTag = accounts.size > 1
+
+    val allItems = remember(favorites, downloads) {
+        val byKey = LinkedHashMap<String, SavedItem>()
+        favorites.forEach { fav ->
+            byKey[fav.canonicalKey] = SavedItem(
+                key = fav.canonicalKey,
+                accountId = fav.accountId,
+                name = fav.name,
+                path = fav.path,
+                size = fav.size,
+                savedAt = fav.savedAt,
+                remoteUpdatedAt = fav.remoteUpdatedAt,
+                badge = DownloadBadgeState.OFFLINE,
+                favorite = fav,
+            )
+        }
+        downloads.forEach { dl ->
+            val existing = byKey[dl.canonicalKey]
+            if (existing != null) {
+                byKey[dl.canonicalKey] = existing.copy(downloaded = dl)
+            } else {
+                byKey[dl.canonicalKey] = SavedItem(
+                    key = dl.canonicalKey,
+                    accountId = dl.accountId,
+                    name = dl.name,
+                    path = dl.path,
+                    size = dl.size,
+                    savedAt = dl.downloadedAt,
+                    remoteUpdatedAt = dl.remoteUpdatedAt,
+                    badge = DownloadBadgeState.DOWNLOADED,
+                    downloaded = dl,
+                )
+            }
+        }
+        byKey.values.sortedByDescending { it.savedAt }
+    }
+
+    val filtered = remember(allItems, query, filter) {
+        val q = query.trim().lowercase()
+        allItems.filter { item ->
+            val modeMatch = when (filter) {
+                SavedFilter.ALL -> true
+                SavedFilter.DOWNLOADED -> item.downloaded != null
+                SavedFilter.OFFLINE -> item.favorite != null
+            }
+            val textMatch = q.isEmpty() || item.name.lowercase().contains(q)
+            modeMatch && textMatch
+        }
+    }
+    val totalBytes = allItems.sumOf { it.size }
+
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Scaffold(
             snackbarHost = { snackbarHostState?.let { SnackbarHost(it) } },
+            containerColor = MaterialTheme.colorScheme.background,
             topBar = {
-                TopAppBar(
+                WorkspaceTopBar(
                     title = {
-                        Column {
-                            Text("Offline files")
-                            Text(
-                                if (favorites.isEmpty()) "Nothing saved yet"
-                                else "${favorites.size} file${if (favorites.size == 1) "" else "s"} - ${formatSize(totalBytes)} on this device",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        WorkspaceTitle(
+                            "Downloads & Offline",
+                            if (allItems.isEmpty()) null else "${allItems.size} saved · ${formatSize(totalBytes)}",
+                        )
                     },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+                    onOpenMenu = onOpenMenu,
+                    onBack = onBack.takeIf { showBack },
+                    actions = {
+                        if (favorites.isNotEmpty()) {
+                            TextButton(onClick = onRefreshAll) {
+                                Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Update")
+                            }
+                        }
                     },
                 )
             },
         ) { padding ->
-            if (favorites.isEmpty()) {
+            if (allItems.isEmpty()) {
                 Box(Modifier.fillMaxSize().padding(padding)) {
                     EmptyState(
-                        icon = Icons.Outlined.OfflinePin,
-                        title = "No offline files",
-                        detail = "Open a file's menu and choose Keep offline to have it here without a connection.",
+                        icon = Icons.Rounded.DownloadDone,
+                        title = "No saved files yet",
+                        detail = "Files you download or mark Keep offline stay highlighted and ready to open here.",
                     )
                 }
             } else {
                 Column(Modifier.fillMaxSize().padding(padding)) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                    ) {
-                        Row(
-                            Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                Box(
-                                    Modifier
-                                        .size(40.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(Icons.Outlined.OfflinePin, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Column {
-                                    Text(formatSize(totalBytes), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                    Text(
-                                        "${favorites.size} cached ${if (favorites.size == 1) "copy" else "copies"} ready offline",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                            TextButton(onClick = onRefreshAll) {
-                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Update all")
-                            }
+                    WorkspaceTabs(filter.ordinal) {
+                        WorkspaceTab("All (${allItems.size})", filter == SavedFilter.ALL) { filter = SavedFilter.ALL }
+                        WorkspaceTab("Downloaded (${downloads.size})", filter == SavedFilter.DOWNLOADED) {
+                            filter = SavedFilter.DOWNLOADED
+                        }
+                        WorkspaceTab("Offline (${favorites.size})", filter == SavedFilter.OFFLINE) {
+                            filter = SavedFilter.OFFLINE
                         }
                     }
-
-                    if (favorites.size >= 2) {
-                        OutlinedTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            placeholder = { Text("Filter offline files") },
-                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                    ListFilter(
+                        query, { query = it }, "Filter saved files",
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                    if (filtered.isEmpty()) {
+                        EmptyState(
+                            icon = Icons.Rounded.Search,
+                            title = "No matching files",
+                            action = "Show all saved files" to { query = ""; filter = SavedFilter.ALL },
                         )
-                    }
-
-                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp)) {
-                        items(filtered, key = { it.path }) { entry ->
-                            OfflineRow(entry, { onOpen(entry) }, { onRefresh(entry) }, { onRemove(entry) })
+                    } else LazyColumn(
+                        Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
+                    ) {
+                        items(filtered, key = { it.key }) { item ->
+                            val acc = accountMap[item.accountId]
+                            SavedRow(
+                                item = item,
+                                accountLabel = if (showAccountTag) acc?.displayLabel else null,
+                                accountAccent = if (showAccountTag) acc?.let { Color(it.accentColor) } else null,
+                                onOpen = {
+                                    when {
+                                        item.favorite != null -> onOpenFavorite(item.favorite)
+                                        item.downloaded != null -> onOpenDownload(item.downloaded)
+                                    }
+                                },
+                                onRefresh = item.favorite?.let { fav -> { onRefreshFavorite(fav) } },
+                                onRemove = {
+                                    item.favorite?.let(onRemoveFavorite)
+                                    item.downloaded?.let(onRemoveDownload)
+                                },
+                            )
                         }
                     }
                 }
@@ -190,98 +252,170 @@ fun OfflineScreen(
 }
 
 @Composable
-private fun OfflineRow(entry: FavoriteEntry, onOpen: () -> Unit, onRefresh: () -> Unit, onRemove: () -> Unit) {
+private fun SavedRow(
+    item: SavedItem,
+    accountLabel: String?,
+    accountAccent: Color?,
+    onOpen: () -> Unit,
+    onRefresh: (() -> Unit)?,
+    onRemove: () -> Unit,
+) {
     val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
-    val file = FileObject(name = entry.name, path = entry.path, size = entry.size, updatedAt = entry.remoteUpdatedAt)
+    val file = FileObject(name = item.name, path = item.path, size = item.size, updatedAt = item.remoteUpdatedAt)
     val kind = FileKind.of(file)
-    Row(
-        Modifier
+    val localPath = item.favorite?.localFile ?: item.downloaded?.localPath.orEmpty()
+    val contentUri = item.downloaded?.contentUri.orEmpty()
+    val badgeTint = badgeColorFor(item.badge)
+
+    Surface(
+        onClick = onOpen,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onOpen)
-            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 16.dp, vertical = 4.dp),
     ) {
-        Box(
-            Modifier
-                .size(48.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(kind.tint.copy(alpha = 0.18f)),
-            contentAlignment = Alignment.Center,
+        Row(
+            Modifier.padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (kind == FileKind.IMAGE || kind == FileKind.VIDEO) {
-                SubcomposeAsyncImage(
-                    model = File(entry.localFile),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                    error = { Icon(kind.icon, null, tint = kind.tint, modifier = Modifier.size(24.dp)) },
-                    loading = { Icon(kind.icon, null, tint = kind.tint, modifier = Modifier.size(24.dp)) },
-                )
-            } else {
-                Icon(kind.icon, contentDescription = null, tint = kind.tint, modifier = Modifier.size(24.dp))
+            Box(Modifier.size(46.dp)) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val thumbModel: Any? = when {
+                        localPath.isNotBlank() && File(localPath).isFile -> File(localPath)
+                        contentUri.isNotBlank() -> Uri.parse(contentUri)
+                        else -> null
+                    }
+                    if ((kind == FileKind.IMAGE || kind == FileKind.VIDEO) && thumbModel != null) {
+                        SubcomposeAsyncImage(
+                            model = thumbModel,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                            error = { FileGlyph(file, 32.dp) },
+                            loading = { FileGlyph(file, 32.dp) },
+                        )
+                    } else {
+                        FileGlyph(file, 32.dp)
+                    }
+                }
+                Box(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(badgeTint),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (item.badge == DownloadBadgeState.OFFLINE) Icons.Rounded.OfflinePin else Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(10.dp),
+                    )
+                }
             }
-        }
-        Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
-            Text(entry.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                "${formatSize(entry.size)} • saved ${formatDate(OffsetDateTime.ofInstant(Instant.ofEpochMilli(entry.savedAt), ZoneId.systemDefault()).toString())}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        IconButton(onClick = { shareOfflineCopy(context, entry) }) {
-            Icon(
-                Icons.Default.Share,
-                contentDescription = stringResource(R.string.share_offline_copy),
-                tint = MaterialTheme.colorScheme.primary,
-            )
-        }
-        Box {
-            IconButton(onClick = { menuOpen = true }) {
-                Icon(Icons.Default.MoreVert, contentDescription = "More", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(
+                    item.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(top = 2.dp),
+                ) {
+                    val dateStr = formatDate(
+                        OffsetDateTime.ofInstant(Instant.ofEpochMilli(item.savedAt), ZoneId.systemDefault()).toString(),
+                    )
+                    Text(
+                        "${formatSize(item.size)} - $dateStr",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (!accountLabel.isNullOrBlank() && accountAccent != null) {
+                        Surface(
+                            shape = RoundedCornerShape(5.dp),
+                            color = accountAccent.copy(alpha = 0.14f),
+                        ) {
+                            Text(
+                                accountLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = accountAccent,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
             }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.share_offline_copy)) },
-                    leadingIcon = { Icon(Icons.Default.Share, null) },
-                    onClick = {
-                        menuOpen = false
-                        shareOfflineCopy(context, entry)
-                    },
+            IconButton(onClick = { shareSavedCopy(context, item.name, localPath, contentUri) }) {
+                Icon(
+                    Icons.Rounded.Share,
+                    contentDescription = stringResource(R.string.share_offline_copy),
+                    tint = MaterialTheme.colorScheme.primary,
                 )
-                DropdownMenuItem(
-                    text = { Text("Update copy") },
-                    leadingIcon = { Icon(Icons.Default.Refresh, null) },
-                    onClick = { menuOpen = false; onRefresh() },
-                )
-                DropdownMenuItem(
-                    text = { Text("Remove from device") },
-                    leadingIcon = { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) },
-                    onClick = { menuOpen = false; onRemove() },
-                )
+            }
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.share_offline_copy)) },
+                        leadingIcon = { Icon(Icons.Rounded.Share, null) },
+                        onClick = {
+                            menuOpen = false
+                            shareSavedCopy(context, item.name, localPath, contentUri)
+                        },
+                    )
+                    if (onRefresh != null) {
+                        DropdownMenuItem(
+                            text = { Text("Update copy") },
+                            leadingIcon = { Icon(Icons.Rounded.Refresh, null) },
+                            onClick = { menuOpen = false; onRefresh() },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Remove from list") },
+                        leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = MaterialTheme.colorScheme.error) },
+                        onClick = { menuOpen = false; onRemove() },
+                    )
+                }
             }
         }
     }
 }
 
-private fun shareOfflineCopy(context: Context, entry: FavoriteEntry) {
-    val file = File(entry.localFile)
-    if (!file.isFile) {
-        Toast.makeText(context, R.string.offline_copy_unavailable, Toast.LENGTH_SHORT).show()
-        return
-    }
-
+private fun shareSavedCopy(context: Context, name: String, localPath: String, contentUri: String) {
     try {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file, entry.name)
+        val uri: Uri = when {
+            localPath.isNotBlank() && File(localPath).isFile ->
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(localPath), name)
+            contentUri.isNotBlank() -> Uri.parse(contentUri)
+            else -> {
+                Toast.makeText(context, R.string.offline_copy_unavailable, Toast.LENGTH_SHORT).show()
+                return
+            }
+        }
         val send = Intent(Intent.ACTION_SEND).apply {
             type = context.contentResolver.getType(uri) ?: "application/octet-stream"
             putExtra(Intent.EXTRA_STREAM, uri)
-            clipData = ClipData.newRawUri(entry.name, uri)
+            clipData = ClipData.newRawUri(name, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(send, null))

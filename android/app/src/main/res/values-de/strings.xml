@@ -4,4 +4,9 @@
     <string name="update_available_message">Eine neue Version von Cloudreve Mobile ist auf Google Play verfügbar.</string>
     <string name="update_now">Aktualisieren</string>
     <string name="update_later">Später</string>
+    <string name="share_offline_copy">Offline-Kopie teilen</string>
+    <string name="offline_copy_unavailable">Diese Kopie ist nicht verfügbar. Aktualisieren Sie sie, sobald Sie wieder online sind.</string>
+    <string name="offline_share_unavailable">Keine App zum Teilen dieser Kopie verfügbar.</string>
+    <string name="sync_activity_title">Synchronisierung und Aktivität</string>
+    <string name="offline_update_all">Alle aktualisieren</string>
 </resources>

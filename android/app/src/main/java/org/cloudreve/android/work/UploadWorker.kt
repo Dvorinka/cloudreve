@@ -1,15 +1,11 @@
 package org.cloudreve.android.work
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.content.Context
-import android.content.pm.ServiceInfo
 import android.net.Uri
-import android.os.Build
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.Data
-import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkInfo
@@ -18,6 +14,7 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import kotlinx.coroutines.CancellationException
 import org.cloudreve.android.CloudreveApp
+import org.cloudreve.android.data.AccountStore
 import org.cloudreve.android.data.ApiException
 import org.cloudreve.android.data.backup.BackupPlan
 import java.io.File
@@ -26,14 +23,11 @@ import java.io.FileOutputStream
 /**
  * UploadWorker copies SAF/content URIs into cache, then streams them through
  * the Cloudreve upload-session flow. WorkManager survives process death for
- * large transfers. Progress goes two ways: a determinate foreground
- * notification with a cancel action, and [WorkInfo.progress] for the in-app
- * transfer card (see [UploadStatus.from]).
+ * large transfers. Progress goes to both an ongoing notification and
+ * [WorkInfo.progress]; final outcomes land on the status channel.
  */
 class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
-    private val notifications =
-        applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     private var lastNotified = 0L
 
     override suspend fun doWork(): Result {
@@ -42,26 +36,41 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val names = inputData.getStringArray(KEY_NAMES)
         val overwrite = inputData.getBoolean(KEY_OVERWRITE, false)
         val app = applicationContext as CloudreveApp
+        val accountId = inputData.getString(KEY_ACCOUNT_ID)
+            ?: app.accountStore.activeAccountIdNow()
+            ?: AccountStore.DEFAULT_ACCOUNT_ID
+        val repo = app.clientPool.repositoryFor(accountId)
 
-        createChannel()
+        TransferNotifications.ensureChannels(applicationContext)
+        TransferNotifications.safeSetForeground(
+            this,
+            NOTIF_ID,
+            progressNotification("Preparing upload...", 0, uris.size, 0L, 0L, null),
+        )
+
         var failed = 0
         var lastError: String? = null
+        var cancelled = false
         try {
             uris.forEachIndexed { i, uriString ->
                 val uri = Uri.parse(uriString)
                 val name = names?.getOrNull(i) ?: resolveDisplayName(uri)
-                report(name, i, uris.size, sent = 0, size = 0, parentUri = parentUri, force = true)
+                val fileStartedAt = SystemClock.elapsedRealtime()
+                report(name, i, uris.size, sent = 0, size = 0, parentUri = parentUri, speedBps = null, force = true)
                 try {
                     val (tmp, sha) = stageToCache(uri, name)
                     try {
                         val mime = applicationContext.contentResolver.getType(uri)
-                        app.fileRepository.uploadFile(tmp, parentUri, remoteName = name, overwrite = overwrite, hash = sha, mimeType = mime) { sent, total ->
-                            report(name, i, uris.size, sent, total, parentUri)
+                        repo.uploadFile(tmp, parentUri, remoteName = name, overwrite = overwrite, hash = sha, mimeType = mime) { sent, total ->
+                            val elapsed = (SystemClock.elapsedRealtime() - fileStartedAt).coerceAtLeast(1L)
+                            val speedBps = if (sent > 0L && elapsed >= 150L) (sent * 1000L / elapsed) else null
+                            report(name, i, uris.size, sent, total, parentUri, speedBps)
                         }
                     } finally {
                         tmp.delete()
                     }
                 } catch (e: CancellationException) {
+                    cancelled = true
                     throw e
                 } catch (e: Exception) {
                     failed++
@@ -69,12 +78,38 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 }
             }
         } finally {
-            notifications.cancel(NOTIF_ID)
+            TransferNotifications.cancel(applicationContext, NOTIF_ID)
+        }
+
+        val uploaded = uris.size - failed
+        if (!cancelled) {
+            val doneId = RESULT_NOTIF_BASE + (id.hashCode() and 0x0FFF)
+            val title = when {
+                failed == 0 -> "Upload complete"
+                uploaded == 0 -> "Upload failed"
+                else -> "Upload finished with errors"
+            }
+            val text = when {
+                failed == 0 -> "Uploaded $uploaded file${if (uploaded == 1) "" else "s"}"
+                uploaded == 0 -> lastError ?: "Could not upload files"
+                else -> "Uploaded $uploaded, $failed failed" + (lastError?.let { " - $it" } ?: "")
+            }
+            TransferNotifications.notifyIfAllowed(
+                applicationContext,
+                doneId,
+                TransferNotifications.statusNotification(
+                    applicationContext,
+                    smallIcon = if (failed == 0) android.R.drawable.stat_sys_upload_done else android.R.drawable.stat_notify_error,
+                    title = title,
+                    text = text,
+                    contentIntent = TransferNotifications.openAppIntent(applicationContext, tab = "activity", requestCode = doneId),
+                ),
+            )
         }
 
         val output = workDataOf(
             KEY_PARENT_URI to parentUri,
-            KEY_UPLOADED to uris.size - failed,
+            KEY_UPLOADED to uploaded,
             KEY_FAILED to failed,
             KEY_ERROR to lastError,
         )
@@ -86,7 +121,14 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
      * Called from OkHttp's write loop, hence the non-suspending Async variants.
      */
     private fun report(
-        name: String, index: Int, total: Int, sent: Long, size: Long, parentUri: String, force: Boolean = false,
+        name: String,
+        index: Int,
+        total: Int,
+        sent: Long,
+        size: Long,
+        parentUri: String,
+        speedBps: Long?,
+        force: Boolean = false,
     ) {
         setProgressAsync(
             workDataOf(
@@ -96,16 +138,19 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 KEY_PROGRESS_TOTAL to total,
                 KEY_PROGRESS_SENT to sent,
                 KEY_PROGRESS_SIZE to size,
-            )
+            ),
         )
         val now = System.currentTimeMillis()
         if (force || now - lastNotified >= NOTIFY_INTERVAL_MS) {
             lastNotified = now
-            setForegroundAsync(foregroundInfo(name, index, total, sent, size))
+            TransferNotifications.safeSetForegroundAsync(
+                this,
+                NOTIF_ID,
+                progressNotification(name, index, total, sent, size, speedBps),
+            )
         }
     }
 
-    /** Server error codes read like log lines; say what happened to this file instead. */
     private fun describe(e: Exception, name: String): String = when {
         e is ApiException && e.code == CODE_OBJECT_EXISTS -> "$name already exists in this folder"
         e is ApiException && e.code == CODE_QUOTA_EXCEEDED -> "Not enough storage for $name"
@@ -121,15 +166,8 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         return uri.lastPathSegment?.substringAfterLast('/') ?: "upload.bin"
     }
 
-    /**
-     * Copies the picked document into cache, hashing on the way so the upload
-     * session can carry the SHA-256 and the server can dedup identical bytes
-     * it already holds (upload_dedup / rapid upload).
-     */
     private fun stageToCache(uri: Uri, name: String): Pair<File, String> {
         val dir = File(applicationContext.cacheDir, "upload_staging").apply { mkdirs() }
-        // The worker id keeps the staging path unique across parallel uploads
-        // of same-named files.
         val tmp = File(dir, "$id-$name")
         val sha = applicationContext.contentResolver.openInputStream(uri)!!.use { input ->
             FileOutputStream(tmp).use { out -> BackupPlan.copyAndHash(input, out) }
@@ -137,38 +175,33 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         return tmp to sha
     }
 
-    private fun foregroundInfo(name: String, index: Int, total: Int, sent: Long, size: Long): ForegroundInfo {
-        val cancel = WorkManager.getInstance(applicationContext).createCancelPendingIntent(id)
-        val percent = if (size > 0) (sent * 100 / size).toInt() else 0
-        val title = if (total > 1) "Uploading ${index + 1} of $total" else "Uploading"
-        val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle(title)
-            .setContentText(name)
-            .setProgress(100, percent, size <= 0)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", cancel)
-            .build()
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ForegroundInfo(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            ForegroundInfo(NOTIF_ID, notification)
-        }
-    }
-
-    private fun createChannel() {
-        notifications.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "Uploads", NotificationManager.IMPORTANCE_LOW)
+    private fun progressNotification(
+        name: String,
+        index: Int,
+        total: Int,
+        sent: Long,
+        size: Long,
+        speedBps: Long?,
+    ) = NotificationCompat.Builder(applicationContext, TransferNotifications.CHANNEL_PROGRESS)
+        .setSmallIcon(android.R.drawable.stat_sys_upload)
+        .setContentTitle(if (total > 1) "Uploading ${index + 1} of $total" else "Uploading")
+        .setContentText("$name - ${TransferNotifications.formatTransferProgress(sent, size, speedBps)}")
+        .setProgress(100, if (size > 0) ((sent * 100) / size).toInt().coerceIn(0, 100) else 0, size <= 0)
+        .setOngoing(true)
+        .setOnlyAlertOnce(true)
+        .setContentIntent(TransferNotifications.openAppIntent(applicationContext, tab = "activity"))
+        .addAction(
+            android.R.drawable.ic_menu_close_clear_cancel,
+            "Cancel",
+            WorkManager.getInstance(applicationContext).createCancelPendingIntent(id),
         )
-    }
+        .build()
 
     companion object {
         const val TAG = "upload"
+        const val KEY_ACCOUNT_ID = "account_id"
         const val KEY_URIS = "uris"
-        /** Target file names, parallel to [KEY_URIS]; absent = use each URI's display name. */
         const val KEY_NAMES = "names"
-        /** Add a version to files that already exist instead of failing. */
         const val KEY_OVERWRITE = "overwrite"
         const val KEY_PARENT_URI = "parent_uri"
         const val KEY_UPLOADED = "uploaded"
@@ -179,10 +212,9 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         const val KEY_PROGRESS_TOTAL = "total"
         const val KEY_PROGRESS_SENT = "sent"
         const val KEY_PROGRESS_SIZE = "size"
-        private const val CHANNEL_ID = "uploads"
         private const val NOTIF_ID = 41
-        private const val NOTIFY_INTERVAL_MS = 500L
-        // pkg/serializer/error.go
+        private const val RESULT_NOTIF_BASE = 4100
+        private const val NOTIFY_INTERVAL_MS = 450L
         private const val CODE_OBJECT_EXISTS = 40004
         private const val CODE_QUOTA_EXCEEDED = 40051
 
@@ -192,12 +224,14 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             parentUri: String,
             names: List<String>? = null,
             overwrite: Boolean = false,
+            accountId: String? = null,
         ) {
             if (uris.isEmpty()) return
             val data = Data.Builder()
                 .putStringArray(KEY_URIS, uris.map { it.toString() }.toTypedArray())
                 .putString(KEY_PARENT_URI, parentUri)
                 .putBoolean(KEY_OVERWRITE, overwrite)
+            if (accountId != null) data.putString(KEY_ACCOUNT_ID, accountId)
             if (names != null) data.putStringArray(KEY_NAMES, names.toTypedArray())
             val request = OneTimeWorkRequestBuilder<UploadWorker>()
                 .addTag(TAG)
@@ -207,7 +241,6 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             WorkManager.getInstance(context).enqueue(request)
         }
 
-        /** Display name of a picked document, as the picker shows it. */
         fun displayName(context: Context, uri: Uri): String {
             context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                 if (it.moveToFirst() && !it.isNull(0)) return it.getString(0)
@@ -215,7 +248,6 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             return uri.lastPathSegment?.substringAfterLast('/') ?: "upload.bin"
         }
 
-        /** "report.pdf" -> "report (1).pdf", counting up until the name is free. */
         fun uniqueName(name: String, taken: Set<String>): String {
             if (name !in taken) return name
             val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
@@ -243,7 +275,6 @@ data class UploadStatus(
     val error: String?,
 ) {
     val active: Boolean get() = !state.isFinished
-    /** Whole-batch fraction, or null while the current file's size is unknown. */
     val fraction: Float?
         get() {
             if (total <= 0) return null

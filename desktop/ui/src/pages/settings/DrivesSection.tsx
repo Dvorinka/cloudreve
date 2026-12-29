@@ -18,6 +18,8 @@ import {
   Tooltip,
   Link,
   Divider,
+  ToggleButton,
+  ToggleButtonGroup,
 } from "@mui/material";
 import {
   FolderOpen as FolderOpenIcon,
@@ -37,7 +39,7 @@ import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import type { DriveInfo, PlatformIntegrationStatus } from "./types";
+import type { DriveInfo, PlatformIntegrationStatus, RouteState, RoutingMode } from "./types";
 import {  SecondaryButton, SecondaryErrorButton } from "../../common/StyledComponent";
 import { ask } from '@tauri-apps/plugin-dialog';
 
@@ -58,7 +60,24 @@ interface DriveInfoResponse {
     used: number;
     label: string;
   };
+  alternate_urls?: string[];
+  routing_mode?: RoutingMode;
+  accent_color?: string | null;
+  active_endpoint?: string | null;
+  route_kind?: "lan" | "public" | string;
+  active_rtt_ms?: number | null;
 }
+
+const DRIVE_ACCENTS = [
+  "#3b82f6",
+  "#10b981",
+  "#f59e0b",
+  "#ef4444",
+  "#8b5cf6",
+  "#ec4899",
+  "#14b8a6",
+  "#64748b",
+];
 
 export default function DrivesSection() {
   const { t } = useTranslation();
@@ -71,6 +90,15 @@ export default function DrivesSection() {
   const [patternsText, setPatternsText] = useState("");
   const [saving, setSaving] = useState(false);
   const [patternsError, setPatternsError] = useState<string | null>(null);
+  const [endpointDriveId, setEndpointDriveId] = useState<string | null>(null);
+  const [endpointAlternates, setEndpointAlternates] = useState<string[]>([]);
+  const [newAlternateUrl, setNewAlternateUrl] = useState("");
+  const [endpointMode, setEndpointMode] = useState<RoutingMode>("auto");
+  const [accentColor, setAccentColor] = useState<string | null>(null);
+  const [endpointProbe, setEndpointProbe] = useState<RouteState | null>(null);
+  const [endpointTesting, setEndpointTesting] = useState(false);
+  const [endpointSaving, setEndpointSaving] = useState(false);
+  const [endpointError, setEndpointError] = useState<string | null>(null);
 
   const fetchDrives = useCallback(async () => {
     if (isFetchingRef.current) return;
@@ -204,6 +232,90 @@ export default function DrivesSection() {
     setPatternsText("");
     setPatternsError(null);
     setSaving(false);
+  };
+
+  const handleEditEndpoints = (drive: DriveInfo) => {
+    setEndpointDriveId(drive.id);
+    setEndpointAlternates(drive.alternate_urls ?? []);
+    setNewAlternateUrl("");
+    setEndpointMode(drive.routing_mode ?? "auto");
+    setAccentColor(drive.accent_color ?? null);
+    setEndpointProbe(null);
+    setEndpointError(null);
+  };
+
+  const handleAddAlternate = () => {
+    const value = newAlternateUrl.trim();
+    if (!value) return;
+    if (value !== endpointDrive?.instance_url && !endpointAlternates.includes(value)) {
+      setEndpointAlternates([...endpointAlternates, value]);
+    }
+    setNewAlternateUrl("");
+  };
+
+  const handleRemoveAlternate = (url: string) => {
+    setEndpointAlternates(endpointAlternates.filter((item) => item !== url));
+  };
+
+  const handleTestEndpoints = async () => {
+    if (!endpointDrive) return;
+    setEndpointTesting(true);
+    setEndpointError(null);
+    try {
+      const result = await invoke<RouteState>("test_drive_endpoints", {
+        driveId: endpointDrive.id,
+        alternateUrls: endpointAlternates,
+        routingMode: endpointMode,
+      });
+      setEndpointProbe(result);
+    } catch (error) {
+      setEndpointError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setEndpointTesting(false);
+    }
+  };
+
+  const handleSaveEndpoints = async () => {
+    if (!endpointDrive) return;
+    setEndpointSaving(true);
+    setEndpointError(null);
+    try {
+      await invoke("update_drive_endpoints", {
+        driveId: endpointDrive.id,
+        primaryUrl: endpointDrive.instance_url,
+        alternateUrls: endpointAlternates,
+        routingMode: endpointMode,
+      });
+      await invoke("set_drive_accent", {
+        driveId: endpointDrive.id,
+        accentColor,
+      });
+      await fetchDrives();
+      setEndpointDriveId(null);
+    } catch (error) {
+      setEndpointError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setEndpointSaving(false);
+    }
+  };
+
+  const handleCloseEndpoints = () => {
+    setEndpointDriveId(null);
+    setEndpointAlternates([]);
+    setNewAlternateUrl("");
+    setEndpointProbe(null);
+    setEndpointError(null);
+    setEndpointTesting(false);
+    setEndpointSaving(false);
+  };
+
+  const endpointDrive = drives.find((drive) => drive.id === endpointDriveId) ?? null;
+
+  const getRouteLabel = (drive: DriveInfo) => {
+    if (drive.route_kind === "lan") {
+      return drive.active_rtt_ms != null ? `LAN ${drive.active_rtt_ms}ms` : "LAN";
+    }
+    return "Public";
   };
 
   const getStatusColor = (status: DriveInfo["status"]) => {
@@ -374,6 +486,17 @@ export default function DrivesSection() {
                         }}
                       >
                         <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0 }}>
+                          {drive.accent_color && (
+                            <Box
+                              sx={{
+                                width: 8,
+                                height: 8,
+                                borderRadius: "50%",
+                                bgcolor: drive.accent_color,
+                                flexShrink: 0,
+                              }}
+                            />
+                          )}
                           <Typography variant="body1" fontWeight={600} noWrap>
                             {drive.name}
                           </Typography>
@@ -387,6 +510,15 @@ export default function DrivesSection() {
                             }
                             sx={{ height: 20, fontSize: "0.68rem" }}
                           />
+                          <Tooltip title={drive.active_endpoint ?? drive.instance_url}>
+                            <Chip
+                              size="small"
+                              variant="outlined"
+                              color={drive.route_kind === "lan" ? "primary" : "default"}
+                              label={getRouteLabel(drive)}
+                              sx={{ height: 20, fontSize: "0.68rem" }}
+                            />
+                          </Tooltip>
                         </Stack>
                         <Box
                           sx={{
@@ -558,6 +690,14 @@ export default function DrivesSection() {
                       {t("settings.ignorePatterns")}
                     </SecondaryButton>
 
+                    <SecondaryButton
+                      size="small"
+                      startIcon={<LanguageRounded />}
+                      onClick={() => handleEditEndpoints(drive)}
+                    >
+                      {t("settings.endpointsColor", "Endpoints & color")}
+                    </SecondaryButton>
+
                     <Box sx={{ flex: 1 }} />
 
                     <SecondaryErrorButton
@@ -622,6 +762,295 @@ export default function DrivesSection() {
           <Button
             onClick={handleSavePatterns}
             disabled={saving}
+            variant="contained"
+          >
+            {t("settings.save")}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog
+        open={endpointDriveId !== null}
+        onClose={handleCloseEndpoints}
+        maxWidth="sm"
+        fullWidth
+      >
+        <DialogTitle>{t("settings.endpointsColorTitle", "Endpoints & color")}</DialogTitle>
+        <DialogContent>
+          {endpointError && (
+            <Alert severity="error" sx={{ mb: 2 }}>
+              {endpointError}
+            </Alert>
+          )}
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+            {t(
+              "settings.endpointsDescription",
+              "Alternate reachable addresses for the same server instance. Alternate hosts are only used after instance_id verification."
+            )}
+          </Typography>
+
+          <Stack spacing={1} sx={{ mb: 2 }}>
+            {endpointAlternates.map((url) => (
+              <Stack key={url} direction="row" spacing={1} alignItems="center">
+                <TextField
+                  size="small"
+                  fullWidth
+                  value={url}
+                  slotProps={{
+                    input: {
+                      readOnly: true,
+                      sx: { fontFamily: "monospace", fontSize: 12 },
+                    },
+                  }}
+                />
+                <Button size="small" color="error" onClick={() => handleRemoveAlternate(url)}>
+                  {t("settings.remove", "Remove")}
+                </Button>
+              </Stack>
+            ))}
+            <Stack direction="row" spacing={1}>
+              <TextField
+                size="small"
+                fullWidth
+                placeholder="http://192.168.1.10:5212"
+                value={newAlternateUrl}
+                onChange={(e) => setNewAlternateUrl(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleAddAlternate();
+                  }
+                }}
+                slotProps={{
+                  input: {
+                    sx: { fontFamily: "monospace", fontSize: 12 },
+                  },
+                }}
+              />
+              <Button
+                size="small"
+                variant="outlined"
+                onClick={handleAddAlternate}
+                disabled={!newAlternateUrl.trim()}
+              >
+                {t("settings.add", "Add")}
+              </Button>
+            </Stack>
+          </Stack>
+
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            sx={{ display: "block", mb: 0.75, fontWeight: 600 }}
+          >
+            {t("settings.routingMode", "Routing mode")}
+          </Typography>
+          <ToggleButtonGroup
+            size="small"
+            exclusive
+            fullWidth
+            value={endpointMode}
+            onChange={(_, value: RoutingMode | null) => {
+              if (value) setEndpointMode(value);
+            }}
+            sx={{ mb: 2 }}
+          >
+            <ToggleButton value="auto">{t("settings.routingAuto", "Auto")}</ToggleButton>
+            <ToggleButton value="prefer_local">
+              {t("settings.routingPreferLocal", "Prefer local")}
+            </ToggleButton>
+            <ToggleButton value="public_only">
+              {t("settings.routingPublicOnly", "Public only")}
+            </ToggleButton>
+          </ToggleButtonGroup>
+
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            sx={{ display: "block", mb: 0.75, fontWeight: 600 }}
+          >
+            {t("settings.accentColor", "Accent color")}
+          </Typography>
+          <Stack
+            direction="row"
+            spacing={1}
+            alignItems="center"
+            flexWrap="wrap"
+            useFlexGap
+            sx={{ mb: 2 }}
+          >
+            <Box
+              role="button"
+              tabIndex={0}
+              aria-label="No accent color"
+              onClick={() => setAccentColor(null)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  setAccentColor(null);
+                }
+              }}
+              sx={{
+                width: 24,
+                height: 24,
+                borderRadius: "50%",
+                border: "1px solid",
+                borderColor: accentColor === null ? "primary.main" : "divider",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "pointer",
+                fontSize: 12,
+                color: "text.secondary",
+              }}
+            >
+              x
+            </Box>
+            {DRIVE_ACCENTS.map((color) => (
+              <Box
+                key={color}
+                role="button"
+                tabIndex={0}
+                aria-label={color}
+                onClick={() => setAccentColor(color)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setAccentColor(color);
+                  }
+                }}
+                sx={{
+                  width: 24,
+                  height: 24,
+                  borderRadius: "50%",
+                  bgcolor: color,
+                  cursor: "pointer",
+                  outline: accentColor === color ? "2px solid" : "none",
+                  outlineColor: "primary.main",
+                  outlineOffset: 1,
+                }}
+              />
+            ))}
+          </Stack>
+
+          <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
+            <Button
+              size="small"
+              variant="outlined"
+              onClick={handleTestEndpoints}
+              disabled={endpointTesting || endpointDriveId === null}
+            >
+              {endpointTesting
+                ? t("settings.testingRoutes", "Testing...")
+                : t("settings.testRoutes", "Test routes")}
+            </Button>
+            {endpointProbe && (
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                sx={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+              >
+                {t("settings.activeRoute", "Active")}: {endpointProbe.active_url}
+              </Typography>
+            )}
+          </Stack>
+
+          {endpointProbe && (
+            <Stack spacing={0.75} sx={{ mt: 1 }}>
+              {endpointProbe.probes.map((probe) => (
+                <Box
+                  key={probe.url}
+                  sx={{
+                    p: 1,
+                    borderRadius: 1,
+                    border: "1px solid",
+                    borderColor: "divider",
+                  }}
+                >
+                  <Stack
+                    direction="row"
+                    spacing={1}
+                    justifyContent="space-between"
+                    alignItems="center"
+                  >
+                    <Typography
+                      variant="body2"
+                      sx={{
+                        fontFamily: "monospace",
+                        fontSize: 12,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {probe.url}
+                    </Typography>
+                    <Stack direction="row" spacing={0.5} flexShrink={0}>
+                      <Chip
+                        size="small"
+                        variant="outlined"
+                        label={probe.is_local ? "LAN" : "Public"}
+                        sx={{ height: 18, fontSize: "0.62rem" }}
+                      />
+                      <Chip
+                        size="small"
+                        color={probe.reachable ? "success" : "error"}
+                        label={
+                          probe.reachable
+                            ? `${probe.rtt_ms ?? "-"} ms`
+                            : t("settings.unreachable", "Unreachable")
+                        }
+                        sx={{ height: 18, fontSize: "0.62rem" }}
+                      />
+                      <Chip
+                        size="small"
+                        color={
+                          probe.instance_matched
+                            ? "success"
+                            : probe.reachable
+                              ? "warning"
+                              : "default"
+                        }
+                        label={
+                          probe.instance_matched
+                            ? t("settings.instanceVerified", "instance_id verified")
+                            : probe.reachable
+                              ? t("settings.instanceMismatch", "instance_id mismatch")
+                              : t("settings.instanceUnverified", "instance_id unverified")
+                        }
+                        sx={{ height: 18, fontSize: "0.62rem" }}
+                      />
+                    </Stack>
+                  </Stack>
+                  {probe.error && (
+                    <Typography
+                      variant="caption"
+                      color="error.main"
+                      sx={{ display: "block", mt: 0.25 }}
+                    >
+                      {probe.error}
+                    </Typography>
+                  )}
+                  {probe.reachable && probe.instance_id && (
+                    <Typography
+                      variant="caption"
+                      color="text.secondary"
+                      sx={{ display: "block", mt: 0.25 }}
+                    >
+                      {probe.site_title ? `${probe.site_title} - ` : ""}
+                      instance_id: {probe.instance_id}
+                    </Typography>
+                  )}
+                </Box>
+              ))}
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={handleCloseEndpoints}>{t("settings.cancel")}</Button>
+          <Button
+            onClick={handleSaveEndpoints}
+            disabled={endpointSaving || endpointDriveId === null}
             variant="contained"
           >
             {t("settings.save")}

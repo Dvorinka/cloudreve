@@ -7,6 +7,7 @@ pub use types::*;
 use crate::config::{tighten_private, write_private};
 use crate::drive::commands::ManagerCommand;
 use crate::drive::mounts::{Credentials, DriveConfig, DriveSyncMode, Mount};
+use cloudreve_api::{EndpointRouter, RouteState, RoutingMode, is_local_endpoint};
 use crate::inventory::InventoryDb;
 use crate::tasks::TaskProgress;
 use crate::EventBroadcaster;
@@ -257,6 +258,7 @@ impl DriveManager {
         mount_arc
             .spawn_remote_event_processor(mount_arc.clone())
             .await;
+        mount_arc.spawn_endpoint_probe_task().await;
         mount_arc.spawn_props_refresh_task().await;
         mount_arc.spawn_conflict_monitor_task().await;
 
@@ -445,7 +447,18 @@ impl DriveManager {
 
         // Update fields
         config.name = name;
+        let primary_changed = config.instance_url != instance_url;
         config.instance_url = instance_url.clone();
+        if primary_changed {
+            // Never reuse an instance_id pin learned from a different server.
+            config.pinned_instance_id = None;
+        }
+        config.active_endpoint = Some(instance_url.clone());
+        config.route_kind = if is_local_endpoint(&instance_url) {
+            "lan".to_string()
+        } else {
+            "public".to_string()
+        };
         config.credentials = credentials.clone();
         config.credentials.refresh_token = crate::credentials::protect_refresh_token(
             &config.id,
@@ -469,6 +482,9 @@ impl DriveManager {
         }
 
         drop(config);
+
+        // Point the client at the (possibly new) primary endpoint.
+        mount.cr_client.set_base_url(&instance_url);
 
         // Update the client's tokens
         mount
@@ -508,6 +524,100 @@ impl DriveManager {
             .get(id)
             .ok_or_else(|| anyhow::anyhow!("Drive not found: {}", id))?;
         mount.update_ignore_patterns(patterns).await
+    }
+
+    /// Update endpoint routing settings for a drive and refresh the active route.
+    pub async fn update_drive_endpoints(
+        &self,
+        id: &str,
+        primary_url: Option<String>,
+        alternate_urls: Vec<String>,
+        routing_mode: RoutingMode,
+    ) -> Result<RouteState> {
+        let mount = {
+            let read_guard = self.drives.read().await;
+            read_guard
+                .get(id)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("Drive not found: {}", id))?
+        };
+
+        let mut alternates = Vec::new();
+        for alt in alternate_urls {
+            let trimmed = alt.trim().trim_end_matches('/').to_string();
+            if !trimmed.is_empty() && !alternates.contains(&trimmed) {
+                alternates.push(trimmed);
+            }
+        }
+        {
+            let mut config = mount.config.write().await;
+            if let Some(primary) = primary_url {
+                let normalized = cloudreve_api::normalize_site_url(&primary);
+                if !normalized.is_empty() {
+                    config.instance_url = normalized;
+                }
+            }
+            let primary = config.instance_url.clone();
+            alternates.retain(|alt| alt != &primary);
+            config.alternate_urls = alternates;
+            config.routing_mode = routing_mode;
+        }
+        let state = mount.refresh_endpoints(true).await;
+        Ok(state)
+    }
+
+    /// Probe endpoints for a drive without changing its persisted configuration.
+    pub async fn test_drive_endpoints(
+        &self,
+        id: &str,
+        alternate_urls: Option<Vec<String>>,
+        routing_mode: Option<RoutingMode>,
+    ) -> Result<RouteState> {
+        let mount = {
+            let read_guard = self.drives.read().await;
+            read_guard
+                .get(id)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("Drive not found: {}", id))?
+        };
+        let (primary, configured_alternates, configured_mode, pinned) = {
+            let config = mount.config.read().await;
+            (
+                config.instance_url.clone(),
+                config.alternate_urls.clone(),
+                config.routing_mode,
+                config.pinned_instance_id.clone(),
+            )
+        };
+        let alternates = alternate_urls.unwrap_or(configured_alternates);
+        let mode = routing_mode.unwrap_or(configured_mode);
+        let router = EndpointRouter::new();
+        let state = router
+            .probe_account(
+                &primary,
+                &alternates,
+                mode,
+                pinned.as_deref(),
+                true,
+            )
+            .await;
+        Ok(state)
+    }
+
+    /// Set or clear the optional accent color for a drive.
+    pub async fn set_drive_accent(&self, id: &str, accent_color: Option<String>) -> Result<()> {
+        let mount = {
+            let read_guard = self.drives.read().await;
+            read_guard
+                .get(id)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("Drive not found: {}", id))?
+        };
+        let mut config = mount.config.write().await;
+        config.accent_color = accent_color
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        Ok(())
     }
 
     /// Enable/disable a drive
@@ -720,6 +830,23 @@ impl DriveManager {
                 },
                 status,
                 capacity,
+                alternate_urls: config.alternate_urls.clone(),
+                routing_mode: config.routing_mode,
+                accent_color: config.accent_color.clone(),
+                active_endpoint: config
+                    .active_endpoint
+                    .clone()
+                    .or_else(|| Some(config.instance_url.clone())),
+                route_kind: if config.route_kind.is_empty() {
+                    if is_local_endpoint(&config.instance_url) {
+                        "lan".to_string()
+                    } else {
+                        "public".to_string()
+                    }
+                } else {
+                    config.route_kind.clone()
+                },
+                active_rtt_ms: config.active_rtt_ms,
             });
         }
 

@@ -2,6 +2,7 @@ import { validateDirectLink } from "@cloudreve/sdk/shares";
 import {
   CrUri,
   childUri,
+  type ExplorerView,
   type FileEntry,
   type ListOptions,
   type SearchParams,
@@ -41,10 +42,12 @@ export async function destination(c: Context, operand: string, sourceName: strin
   );
 }
 
+type ViewListOptions = ListOptions & { prefer_view?: boolean };
+
 interface Cursor {
   version: 1;
   context: string;
-  options: ListOptions;
+  options: ViewListOptions;
   offset: number;
 }
 
@@ -162,10 +165,11 @@ export async function listing(c: Context): Promise<void> {
     c.inv.flags["order-direction"],
   ]);
 
-  let options: ListOptions = {
+  let options: ViewListOptions = {
     page_size: 100,
     order_by: c.inv.flags["order-by"] as string | undefined,
     order_direction: c.inv.flags["order-direction"] as string | undefined,
+    prefer_view: true,
   };
 
   let offset = 0;
@@ -184,7 +188,14 @@ export async function listing(c: Context): Promise<void> {
         !token.options ||
         Object.keys(token.options).some(
           (k) =>
-            !["page", "page_size", "next_page_token", "order_by", "order_direction"].includes(k),
+            ![
+              "page",
+              "page_size",
+              "next_page_token",
+              "order_by",
+              "order_direction",
+              "prefer_view",
+            ].includes(k),
         )
       ) {
         throw new Error();
@@ -306,6 +317,96 @@ export async function listing(c: Context): Promise<void> {
   } else if (continuation) {
     await c.io.diagnostic(`More entries: --cursor ${continuation}\n`);
   }
+}
+
+const viewMutationFlags = [
+  "layout",
+  "order",
+  "order-direction",
+  "thumbnail",
+  "gallery-width",
+  "page-size",
+] as const;
+
+type DirectoryView = Directory & { view_sync?: boolean };
+
+export async function folderView(c: Context): Promise<unknown> {
+  const uri = remote(arg(c.inv, 0), String(c.inv.flags.cwd ?? "/my/"));
+  const mutation = viewMutationFlags.filter((key) => c.inv.flags[key] !== undefined);
+  const reset = c.inv.flags.reset === true;
+
+  if (!mutation.length && !reset) {
+    const page = (await (await c.reader()).list(uri.toString(), {}, c.signal)) as DirectoryView;
+
+    return { uri: uri.toString(), view_sync: page.view_sync === true, view: page.view ?? null };
+  }
+
+  if (uri.fs() !== "my" || uri.isSearch() || uri.category()) {
+    throw new CliError("usage", "Folder view can only be changed on personal folders");
+  }
+
+  if (reset && mutation.length) {
+    throw new CliError("usage", "--reset cannot be combined with other view flags");
+  }
+
+  if (c.inv.flags.guest) {
+    throw new CliError("usage", "Guest access cannot change a folder view");
+  }
+
+  const files = (await c.backend()).files;
+
+  if (reset) {
+    await files.patchView(uri.toString(), null, c.signal);
+
+    return { uri: uri.toString(), view_sync: true, view: null, reset: true };
+  }
+
+  const galleryWidth = numberFlag(c.inv, "gallery-width");
+  const pageSize = numberFlag(c.inv, "page-size");
+
+  if (galleryWidth !== undefined && (galleryWidth < 50 || galleryWidth > 500)) {
+    throw new CliError("usage", "--gallery-width must be between 50 and 500");
+  }
+
+  if (pageSize !== undefined && (pageSize < 50 || pageSize > 1000)) {
+    throw new CliError("usage", "--page-size must be between 50 and 1000");
+  }
+
+  const page = (await files.list(uri.toString(), {}, c.signal)) as DirectoryView;
+
+  if (!page.view) {
+    throw new CliError(
+      "capability",
+      "Folder view sync is disabled for this account or folder, or the server returned no view",
+      1,
+    );
+  }
+
+  if (page.view_sync === false) {
+    throw new CliError(
+      "capability",
+      "Folder view sync is disabled for this account or folder; no view was changed",
+      1,
+    );
+  }
+
+  const layout = c.inv.flags.layout as ExplorerView["view"] | undefined;
+  const order = c.inv.flags.order as string | undefined;
+  const direction = c.inv.flags["order-direction"] as "asc" | "desc" | undefined;
+
+  const next: ExplorerView = {
+    ...page.view,
+    ...(layout !== undefined ? { view: layout } : {}),
+    ...(order !== undefined ? { order } : {}),
+    ...(direction !== undefined ? { order_direction: direction } : {}),
+    ...(typeof c.inv.flags.thumbnail === "boolean" ? { thumbnail: c.inv.flags.thumbnail } : {}),
+    ...(galleryWidth !== undefined ? { gallery_width: galleryWidth } : {}),
+    ...(pageSize !== undefined ? { page_size: pageSize } : {}),
+  };
+
+  await files.patchView(uri.toString(), next, c.signal);
+
+  return { uri: uri.toString(), view_sync: true, view: next };
 }
 
 function location(c: Context, mutation = false) {

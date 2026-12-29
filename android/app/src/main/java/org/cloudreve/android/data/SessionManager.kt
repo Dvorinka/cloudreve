@@ -2,86 +2,135 @@ package org.cloudreve.android.data
 
 import android.content.Context
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
-private val Context.sessionStore by preferencesDataStore(name = "session")
-
 /**
  * Ensure a user-entered server address is a usable base URL: bare hosts like
- * `drive.example.com` get `https://`, surrounding whitespace and trailing
- * slashes are stripped.
+ * `drive.example.com` get `https://`, local/LAN hosts get `http://`,
+ * surrounding whitespace and trailing slashes are stripped.
  */
-fun normalizeServerUrl(url: String): String {
-    val trimmed = url.trim().trimEnd('/')
-    if (trimmed.isEmpty() || trimmed.contains("://")) return trimmed
-    return "https://$trimmed"
-}
+fun normalizeServerUrl(url: String): String = normalizeEndpointUrl(url)
+
+data class PendingOAuth(
+    val verifier: String,
+    val state: String,
+    val serverUrl: String = "",
+    val label: String = "",
+    val accentColor: Long = AccountStore.DRIVE_ACCENTS.first(),
+    val alternateUrls: List<String> = emptyList(),
+    val addAccountMode: Boolean = false,
+)
 
 /**
- * SessionManager persists the server base URL and token pair. It is the
- * single source of truth for "which account, on which server".
+ * Compatibility facade over [AccountStore] so existing callers and workers
+ * continue to read the active server URL, token pair, and identity while
+ * multi-account state lives in [AccountStore].
  */
-class SessionManager(private val context: Context) {
+class SessionManager(
+    private val context: Context,
+    val accountStore: AccountStore = AccountStore(context),
+) {
 
     private object Keys {
-        val serverUrl = stringPreferencesKey("server_url")
-        val accessToken = stringPreferencesKey("access_token")
-        val refreshToken = stringPreferencesKey("refresh_token")
-        // Epoch millis when access_token expires; 0 = unknown.
-        val accessExpiresAt = longPreferencesKey("access_expires_at")
-        val userEmail = stringPreferencesKey("user_email")
-        val userNick = stringPreferencesKey("user_nick")
-        // Hashid user id; needed for /user/avatar/:id and /user/info/:id.
-        val userId = stringPreferencesKey("user_id")
         val pendingOauthVerifier = stringPreferencesKey("pending_oauth_verifier")
         val pendingOauthState = stringPreferencesKey("pending_oauth_state")
+        val pendingOauthServer = stringPreferencesKey("pending_oauth_server")
+        val pendingOauthLabel = stringPreferencesKey("pending_oauth_label")
+        val pendingOauthAccent = androidx.datastore.preferences.core.longPreferencesKey("pending_oauth_accent")
+        val pendingOauthAlternates = stringPreferencesKey("pending_oauth_alternates")
+        val pendingOauthAddMode = androidx.datastore.preferences.core.booleanPreferencesKey("pending_oauth_add_mode")
     }
 
-    val serverUrl: Flow<String> = context.sessionStore.data.map { it[Keys.serverUrl] ?: "" }
-    val accessToken: Flow<String> = context.sessionStore.data.map { it[Keys.accessToken] ?: "" }
-    val userEmail: Flow<String> = context.sessionStore.data.map { it[Keys.userEmail] ?: "" }
-    val userNick: Flow<String> = context.sessionStore.data.map { it[Keys.userNick] ?: "" }
-    val userId: Flow<String> = context.sessionStore.data.map { it[Keys.userId] ?: "" }
-    val isLoggedIn: Flow<Boolean> = context.sessionStore.data.map {
-        !it[Keys.refreshToken].isNullOrEmpty() && !it[Keys.serverUrl].isNullOrEmpty()
+    val serverUrl: Flow<String> = accountStore.activeAccount.map { it?.primaryUrl ?: "" }
+    val accessToken: Flow<String> = accountStore.activeAccount.map { it?.accessToken ?: "" }
+    val userEmail: Flow<String> = accountStore.activeAccount.map { it?.userEmail ?: "" }
+    val userNick: Flow<String> = accountStore.activeAccount.map { it?.userNick ?: "" }
+    val userId: Flow<String> = accountStore.activeAccount.map { it?.userId ?: "" }
+    val isLoggedIn: Flow<Boolean> = accountStore.accounts.map { list ->
+        list.any { it.isSignedIn }
     }
 
-    suspend fun serverUrlNow(): String = serverUrl.first()
-    suspend fun accessTokenNow(): String = accessToken.first()
-    suspend fun refreshTokenNow(): String =
-        context.sessionStore.data.first()[Keys.refreshToken] ?: ""
-    suspend fun accessExpiresAtNow(): Long =
-        context.sessionStore.data.first()[Keys.accessExpiresAt] ?: 0L
-    suspend fun userIdNow(): String = userId.first()
+    suspend fun ensureMigrated() = accountStore.ensureMigrated()
+
+    suspend fun serverUrlNow(): String = accountStore.activeAccountNow()?.primaryUrl ?: ""
+    suspend fun accessTokenNow(): String = accountStore.activeAccountNow()?.accessToken ?: ""
+    suspend fun refreshTokenNow(): String = accountStore.activeAccountNow()?.refreshToken ?: ""
+    suspend fun accessExpiresAtNow(): Long = accountStore.activeAccountNow()?.accessExpiresAt ?: 0L
+    suspend fun userIdNow(): String = accountStore.activeAccountNow()?.userId ?: ""
 
     suspend fun saveServerUrl(url: String) {
-        context.sessionStore.edit { it[Keys.serverUrl] = normalizeServerUrl(url) }
-    }
-
-    suspend fun savePendingOAuth(verifier: String, state: String) {
-        context.sessionStore.edit {
-            it[Keys.pendingOauthVerifier] = verifier
-            it[Keys.pendingOauthState] = state
+        val normalized = normalizeServerUrl(url)
+        val active = accountStore.activeAccountNow()
+        if (active != null) {
+            accountStore.updateEndpoints(active.id, normalized, active.alternateUrls, active.routingMode)
+        } else {
+            accountStore.upsertAccount(
+                DriveAccount(
+                    id = AccountStore.DEFAULT_ACCOUNT_ID,
+                    label = hostLabel(normalized),
+                    primaryUrl = normalized,
+                ),
+                makeActive = true,
+            )
         }
     }
 
-    /** Returns the pending verifier+state pair once, then clears it. */
-    suspend fun takePendingOAuth(): Pair<String, String>? {
-        val prefs = context.sessionStore.data.first()
+    suspend fun savePendingOAuth(
+        verifier: String,
+        state: String,
+        serverUrl: String = "",
+        label: String = "",
+        accentColor: Long = AccountStore.DRIVE_ACCENTS.first(),
+        alternateUrls: List<String> = emptyList(),
+        addAccountMode: Boolean = false,
+    ) {
+        context.legacySessionDataStore.edit {
+            it[Keys.pendingOauthVerifier] = verifier
+            it[Keys.pendingOauthState] = state
+            it[Keys.pendingOauthServer] = normalizeServerUrl(serverUrl)
+            it[Keys.pendingOauthLabel] = label.trim()
+            it[Keys.pendingOauthAccent] = accentColor
+            it[Keys.pendingOauthAlternates] = alternateUrls.joinToString("\n")
+            it[Keys.pendingOauthAddMode] = addAccountMode
+        }
+    }
+
+    /** Returns the pending OAuth challenge once, then clears it. */
+    suspend fun takePendingOAuthDetails(): PendingOAuth? {
+        val prefs = context.legacySessionDataStore.data.first()
         val verifier = prefs[Keys.pendingOauthVerifier]
         val state = prefs[Keys.pendingOauthState]
         if (verifier.isNullOrEmpty() || state.isNullOrEmpty()) return null
-        context.sessionStore.edit {
+        val details = PendingOAuth(
+            verifier = verifier,
+            state = state,
+            serverUrl = prefs[Keys.pendingOauthServer].orEmpty(),
+            label = prefs[Keys.pendingOauthLabel].orEmpty(),
+            accentColor = prefs[Keys.pendingOauthAccent] ?: AccountStore.DRIVE_ACCENTS.first(),
+            alternateUrls = prefs[Keys.pendingOauthAlternates]
+                .orEmpty()
+                .split('\n')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() },
+            addAccountMode = prefs[Keys.pendingOauthAddMode] ?: false,
+        )
+        context.legacySessionDataStore.edit {
             it.remove(Keys.pendingOauthVerifier)
             it.remove(Keys.pendingOauthState)
+            it.remove(Keys.pendingOauthServer)
+            it.remove(Keys.pendingOauthLabel)
+            it.remove(Keys.pendingOauthAccent)
+            it.remove(Keys.pendingOauthAlternates)
+            it.remove(Keys.pendingOauthAddMode)
         }
-        return verifier to state
+        return details
     }
+
+    suspend fun takePendingOAuth(): Pair<String, String>? =
+        takePendingOAuthDetails()?.let { it.verifier to it.state }
 
     suspend fun saveSession(
         accessToken: String,
@@ -91,42 +140,42 @@ class SessionManager(private val context: Context) {
         nick: String,
         userId: String = "",
     ) {
-        context.sessionStore.edit {
-            it[Keys.accessToken] = accessToken
-            it[Keys.refreshToken] = refreshToken
-            it[Keys.accessExpiresAt] = accessExpiresAt
-            it[Keys.userEmail] = email
-            it[Keys.userNick] = nick
-            it[Keys.userId] = userId
-        }
+        val active = accountStore.activeAccountNow() ?: DriveAccount(
+            id = AccountStore.DEFAULT_ACCOUNT_ID,
+            primaryUrl = "",
+        )
+        accountStore.upsertAccount(
+            active.copy(
+                accessToken = accessToken,
+                refreshToken = refreshToken,
+                accessExpiresAt = accessExpiresAt,
+                userEmail = email,
+                userNick = nick,
+                userId = userId,
+            ),
+            makeActive = true,
+        )
     }
 
     suspend fun saveTokens(accessToken: String, refreshToken: String, accessExpiresAt: Long) {
-        context.sessionStore.edit {
-            it[Keys.accessToken] = accessToken
-            it[Keys.refreshToken] = refreshToken
-            it[Keys.accessExpiresAt] = accessExpiresAt
-        }
+        val id = accountStore.activeAccountIdNow() ?: return
+        accountStore.updateTokens(id, accessToken, refreshToken, accessExpiresAt)
     }
 
     suspend fun clear() {
-        context.sessionStore.edit { it.clear() }
+        val id = accountStore.activeAccountIdNow()
+        if (id != null) {
+            accountStore.removeAccount(id)
+        }
+        context.legacySessionDataStore.edit { it.clear() }
     }
 
     /**
-     * Session expiry (401 from the server): drops tokens and identity but keeps
-     * serverUrl/userEmail so re-login stays on the same server with the email
-     * prefilled. Full sign-out uses [clear] instead.
+     * Session expiry (401 from the server): drops tokens and identity for the
+     * active account while keeping URL/email so re-login stays on that server.
      */
     suspend fun clearSession() {
-        context.sessionStore.edit {
-            it.remove(Keys.accessToken)
-            it.remove(Keys.refreshToken)
-            it.remove(Keys.accessExpiresAt)
-            it.remove(Keys.userNick)
-            it.remove(Keys.userId)
-            it.remove(Keys.pendingOauthVerifier)
-            it.remove(Keys.pendingOauthState)
-        }
+        val id = accountStore.activeAccountIdNow() ?: return
+        accountStore.clearTokens(id)
     }
 }

@@ -4,4 +4,9 @@
     <string name="update_available_message">Cloudreve Mobile 的新版本已在 Google Play 上发布。</string>
     <string name="update_now">更新</string>
     <string name="update_later">稍后</string>
+    <string name="share_offline_copy">分享离线副本</string>
+    <string name="offline_copy_unavailable">此副本不可用。请重新联网后更新。</string>
+    <string name="offline_share_unavailable">没有可用于分享此副本的应用。</string>
+    <string name="sync_activity_title">同步与活动</string>
+    <string name="offline_update_all">全部更新</string>
 </resources>

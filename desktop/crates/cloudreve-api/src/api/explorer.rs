@@ -270,6 +270,7 @@ impl ExplorerApiExt for Client {
             order_by: None,
             order_direction: None,
             next_page_token: next_token,
+            prefer_view: None,
         };
 
         let response = self.list_files(&params).await?;
@@ -321,6 +322,9 @@ impl ExplorerApi for Client {
         }
         if let Some(next_page_token) = &params.next_page_token {
             query_params.push(format!("next_page_token={}", next_page_token));
+        }
+        if let Some(prefer_view) = params.prefer_view {
+            query_params.push(format!("prefer_view={}", prefer_view));
         }
 
         let query = format!("?{}", query_params.join("&"));

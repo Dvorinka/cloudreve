@@ -261,6 +261,7 @@ type ListResponse struct {
 	SingleFileView        bool                `json:"single_file_view,omitempty"`
 	StoragePolicy         *StoragePolicy      `json:"storage_policy,omitempty"`
 	View                  *types.ExplorerView `json:"view,omitempty"`
+	ViewSync              bool                `json:"view_sync,omitempty"`
 }
 
 type FileResponse struct {
@@ -343,14 +344,14 @@ type Share struct {
 	Password       string `json:"password,omitempty"`
 	ListedPublicly bool   `json:"listed_publicly,omitempty"`
 	// Slug is the owner-defined custom link name, if set.
-	Slug           string `json:"slug,omitempty"`
-	ShareView      bool   `json:"share_view,omitempty"`
-	AllowUpload    bool   `json:"allow_upload,omitempty"`
-	AllowEdit      bool   `json:"allow_edit,omitempty"`
-	PreviewOnly    bool   `json:"preview_only,omitempty"`
-	UploadOnly     bool   `json:"upload_only,omitempty"`
-	Note           string `json:"note,omitempty"`
-	HideReadMe     bool   `json:"hide_readme,omitempty"`
+	Slug        string `json:"slug,omitempty"`
+	ShareView   bool   `json:"share_view,omitempty"`
+	AllowUpload bool   `json:"allow_upload,omitempty"`
+	AllowEdit   bool   `json:"allow_edit,omitempty"`
+	PreviewOnly bool   `json:"preview_only,omitempty"`
+	UploadOnly  bool   `json:"upload_only,omitempty"`
+	Note        string `json:"note,omitempty"`
+	HideReadMe  bool   `json:"hide_readme,omitempty"`
 
 	// Only viewable if explicitly unlocked by owner
 	SourceUri string `json:"source_uri,omitempty"`

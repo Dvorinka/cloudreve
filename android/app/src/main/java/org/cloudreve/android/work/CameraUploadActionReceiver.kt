@@ -50,9 +50,7 @@ class CameraUploadActionReceiver : BroadcastReceiver() {
             .setAutoCancel(true)
             .addAction(0, "Resume", resume)
             .build()
-        val manager =
-            context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(CameraUploadWorker.PAUSED_NOTIF_ID, notification)
+        TransferNotifications.notifyIfAllowed(context, CameraUploadWorker.PAUSED_NOTIF_ID, notification)
     }
 
     companion object {

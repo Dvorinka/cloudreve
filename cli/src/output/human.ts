@@ -242,6 +242,7 @@ const properties = (row: Row, keys: string[]): [string, unknown][] =>
 const success: Record<string, string> = {
   "auth logout": "Signed out.",
   "profile add": "Profile added.",
+  "profile endpoints": "Endpoints updated.",
   "profile use": "Profile selected.",
   "auth switch": "Active account switched.",
   "profile remove": "Profile removed.",
@@ -360,13 +361,44 @@ export function renderHuman(command: string, data: unknown, options: HumanOption
           value,
         ]),
       ]);
-    case "diagnostics":
-      return details("Diagnostics", [
-        ["Runtime", row.runtime],
-        ["Profiles", row.configuredProfiles],
-        ["Connection", row.online ? "Verified online" : "Not checked"],
-        ...properties(object(row.profile), ["name", "endpoint", "accountId", "authentication"]),
-      ]);
+    case "diagnostics": {
+      const route = object(row.route);
+      const probes = list(route.probes);
+
+      return (
+        details("Diagnostics", [
+          ["Runtime", row.runtime],
+          ["Profiles", row.configuredProfiles],
+          ["Connection", row.online ? "Verified online" : "Not checked"],
+          ...properties(object(row.profile), [
+            "name",
+            "endpoint",
+            "accountId",
+            "authentication",
+            "routingMode",
+          ]),
+          ["Active endpoint", route.activeEndpoint],
+          ["Pinned instance", route.pinnedInstanceId],
+        ]) +
+        (probes.length
+          ? table(
+              ["ENDPOINT", "LOCAL", "REACHABLE", "RTT MS", "INSTANCE MATCHED", "ERROR"],
+              probes.map((probe) =>
+                values(probe, [
+                  "endpoint",
+                  "isLocal",
+                  "reachable",
+                  "rttMs",
+                  "instanceMatched",
+                  "error",
+                ]),
+              ),
+              "No probes.",
+            )
+          : "")
+      );
+    }
+
     case "sync status": {
       const issues = object(row.issues);
       const tasks = object(row.tasks);

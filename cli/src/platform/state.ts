@@ -9,9 +9,14 @@ import { endpoint } from "../connection.js";
 import { CliError } from "../output/errors.js";
 import { windowsPrivacy } from "./private-permissions.js";
 
+export type RoutingMode = "auto" | "prefer-local" | "public-only";
+
 export interface Connection {
   id?: string;
   endpoint: string;
+  alternateEndpoints?: string[];
+  routingMode?: RoutingMode;
+  pinnedInstanceId?: string;
   accountId?: string;
   authContext?: string;
   loginRevision?: string;
@@ -240,6 +245,11 @@ const ProfileSchema = v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{1,64}$/));
 const ConnectionSchema = v.looseObject({
   id: v.optional(v.pipe(v.string(), v.minLength(1))),
   endpoint: v.string(),
+  alternateEndpoints: v.optional(
+    v.pipe(v.array(v.pipe(v.string(), v.minLength(1))), v.maxLength(32)),
+  ),
+  routingMode: v.optional(v.picklist(["auto", "prefer-local", "public-only"])),
+  pinnedInstanceId: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(256))),
   accountId: v.optional(v.pipe(v.string(), v.minLength(1))),
   email: v.optional(v.string()),
   loginRevision: v.optional(v.pipe(v.string(), v.minLength(1))),
@@ -266,6 +276,12 @@ export function validateConfig(value: unknown): Config {
 
   for (const profile of Object.values(result.output.profiles)) {
     profile.endpoint = endpoint(profile.endpoint);
+
+    if (profile.alternateEndpoints) {
+      profile.alternateEndpoints = [
+        ...new Set(profile.alternateEndpoints.map((item) => endpoint(item))),
+      ].filter((item) => item !== profile.endpoint);
+    }
   }
 
   return result.output;

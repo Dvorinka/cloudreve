@@ -97,7 +97,7 @@ export function setTargetPath(index: number, path: string): AppThunk {
 let generation = 0;
 export interface NavigateReconcileOptions {
   next_page?: boolean;
-  sync_view?: boolean;
+  sync_view?: Partial<ExplorerView>;
 }
 
 const pageSize = (fm: SingleManager) => {
@@ -188,7 +188,7 @@ export function navigateReconcile(index: number, opt?: NavigateReconcileOptions)
 
     if (opt?.sync_view) {
       try {
-        await dispatch(syncViewSettings(index));
+        await dispatch(syncViewSettings(index, opt.sync_view));
       } catch {}
     }
 
@@ -355,7 +355,7 @@ export function changePageSize(index: number, pageSize: number): AppThunk {
   return async (dispatch, _getState) => {
     SessionManager.set(UserSettings.PageSize, pageSize);
     dispatch(setPageSize({ index, value: pageSize }));
-    dispatch(navigateReconcile(index, { sync_view: true }));
+    dispatch(navigateReconcile(index, { sync_view: { page_size: Math.max(MinPageSize, pageSize) } }));
   };
 }
 
@@ -371,7 +371,7 @@ export function changeSortOption(index: number, sortBy: string, sortDirection: s
     dispatch(setSortOption({ index, value: [sortBy, sortDirection] }));
     SessionManager.set(UserSettings.SortBy, sortBy);
     SessionManager.set(UserSettings.SortDirection, sortDirection);
-    dispatch(navigateReconcile(index, { sync_view: true }));
+    dispatch(navigateReconcile(index, { sync_view: { order: sortBy, order_direction: sortDirection } }));
   };
 }
 
@@ -731,7 +731,7 @@ export function openContextUrlFromUri(index: number, uri: string, e: React.Mouse
 export function setThumbToggle(index: number, value: boolean): AppThunk {
   return async (dispatch, _getState) => {
     dispatch(setFmLoading({ index, value: true }));
-    await dispatch(syncViewSettings(index, undefined, undefined, value));
+    await dispatch(syncViewSettings(index, { thumbnail: value }));
     dispatch(setShowThumb({ index: index, value: value }));
     SessionManager.set(UserSettings.ShowThumb, value);
     dispatch(setFmLoading({ index, value: false }));
@@ -743,7 +743,7 @@ export function setLayoutSetting(index: number, value: string): AppThunk {
     dispatch(setFmLoading({ index, value: true }));
     dispatch(setLayout({ index: index, value: value }));
     SessionManager.set(UserSettings.Layout, value);
-    await dispatch(syncViewSettings(index));
+    await dispatch(syncViewSettings(index, { view: value }));
     dispatch(setFmLoading({ index, value: false }));
   };
 }
@@ -754,12 +754,7 @@ export const clearLocalCustomView = () => {
   localCustomView = {};
 };
 
-export function syncViewSettings(
-  index: number,
-  columns?: ListViewColumnSetting[],
-  galleryWidth?: number,
-  thumbOff?: boolean,
-): AppThunk {
+export function syncViewSettings(index: number, fields: Partial<ExplorerView>): AppThunk {
   return async (dispatch, getState) => {
     const fm = getState().fileManager[index];
     const currentLogin = SessionManager.currentLoginOrNull();
@@ -778,17 +773,16 @@ export function syncViewSettings(
       order: fm.sortBy ?? "name",
       order_direction: fm.sortDirection ?? "asc",
       view: fm.layout ?? Layouts.grid,
-      thumbnail: thumbOff ?? fm.showThumb,
-      columns: columns ?? fm.listViewColumns,
-      gallery_width: galleryWidth ?? fm.galleryWidth ?? 110,
+      thumbnail: fields.thumbnail ?? fm.showThumb,
+      columns: fields.columns ?? fm.listViewColumns,
+      gallery_width: fields.gallery_width ?? fm.galleryWidth ?? 110,
     };
 
     if (shouldUpdatedView) {
       await dispatch(
-        sendPatchViewSync({
-          uri: fm.pure_path,
-          view: currentView,
-        }),
+        sendPatchViewSync(
+          fm.list.view_sync ? { uri: fm.pure_path, fields } : { uri: fm.pure_path, view: currentView },
+        ),
       );
     } else {
       localCustomView[fm.pure_path] = currentView;
@@ -800,14 +794,14 @@ export function applyListColumns(index: number, columns: ListViewColumnSetting[]
   return async (dispatch, _getState) => {
     dispatch(setListViewColumns(columns));
     SessionManager.set(UserSettings.ListViewColumns, columns);
-    dispatch(syncViewSettings(index, columns));
+    dispatch(syncViewSettings(index, { columns }));
   };
 }
 
 export function applyGalleryWidth(index: number, width: number): AppThunk {
   return async (dispatch, _getState) => {
     dispatch(setFmLoading({ index, value: true }));
-    await dispatch(syncViewSettings(index, undefined, width));
+    await dispatch(syncViewSettings(index, { gallery_width: width }));
     dispatch(setGalleryWidth({ index, value: width }));
     SessionManager.set(UserSettings.GalleryWidth, width);
     dispatch(setFmLoading({ index, value: false }));

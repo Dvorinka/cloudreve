@@ -155,6 +155,30 @@ export function createProgram(
   );
 
   bind(
+    leaf("view <path>", "Show or update synced folder view preferences")
+      .addOption(
+        new Option("--layout <layout>", "Folder layout").choices(["list", "grid", "gallery"]),
+      )
+      .addOption(
+        new Option("--order <field>", "Sort field").choices([
+          "name",
+          "size",
+          "created_at",
+          "updated_at",
+        ]),
+      )
+      .addOption(
+        new Option("--order-direction <direction>", "Sort direction").choices(["asc", "desc"]),
+      )
+      .option("--thumbnail", "Show thumbnails")
+      .option("--no-thumbnail", "Hide thumbnails")
+      .option("--gallery-width <pixels>", "Gallery item width", integer)
+      .option("--page-size <count>", "Directory page size", integer)
+      .option("--reset", "Reset to the inherited folder view"),
+    files.folderView,
+  );
+
+  bind(
     leaf("url <paths...>", "Issue a temporary file URL; capability URL is printed explicitly")
       .option("--download", "Counted download URL (default)")
       .option("--preview", "Uncounted preview URL")
@@ -289,6 +313,23 @@ export function createProgram(
       .description("Remove connection")
       .option("--yes", "Confirm removal"),
     auth.profileRemove,
+  );
+
+  bind(
+    profile
+      .command("endpoints <name> [alternates...]")
+      .description("Configure alternate endpoints, routing mode and instance pinning")
+      .addOption(
+        new Option("--routing-mode <mode>", "Endpoint routing mode").choices([
+          "auto",
+          "prefer-local",
+          "public-only",
+        ]),
+      )
+      .option("--pinned-instance-id <id>", "Require alternate endpoints to report this instance_id")
+      .option("--clear-pin", "Remove the pinned instance_id")
+      .option("--clear-alternates", "Remove all alternate endpoints"),
+    auth.profileEndpoints,
   );
 
   const authentication = root.command("auth").description("Authenticate the selected profile");
@@ -433,10 +474,9 @@ export function createProgram(
   );
 
   bind(
-    leaf("diagnostics", "Inspect sanitized runtime and account state without tokens").option(
-      "--online",
-      "Verify authenticated server access",
-    ),
+    leaf("diagnostics", "Inspect sanitized runtime and account state without tokens")
+      .option("--online", "Verify authenticated server access")
+      .option("--probe-endpoints", "Probe primary and alternate endpoints without credentials"),
     diagnostics,
   );
 

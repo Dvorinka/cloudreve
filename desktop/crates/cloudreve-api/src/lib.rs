@@ -40,9 +40,14 @@
 pub mod api;
 pub mod boolset;
 pub mod client;
+pub mod endpoint_router;
 pub mod error;
 pub mod models;
 
 pub use boolset::Boolset;
 pub use client::{Client, ClientConfig, normalize_site_url};
+pub use endpoint_router::{
+    EndpointProbeResult, EndpointRouter, RouteState, RoutingMode, is_local_endpoint,
+    select_best_endpoint,
+};
 pub use error::{ApiError, ApiResult};

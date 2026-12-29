@@ -1,3 +1,5 @@
+export type RoutingMode = "auto" | "prefer_local" | "public_only";
+
 export interface DriveInfo {
   id: string;
   name: string;
@@ -11,6 +13,37 @@ export interface DriveInfo {
   sync_mode?: "full" | "on_demand";
   status: DriveStatus;
   capacity?: CapacitySummary;
+  alternate_urls?: string[];
+  routing_mode?: RoutingMode;
+  accent_color?: string | null;
+  active_endpoint?: string | null;
+  route_kind?: "lan" | "public" | string;
+  active_rtt_ms?: number | null;
+}
+
+export interface EndpointProbeResult {
+  url: string;
+  is_local: boolean;
+  reachable: boolean;
+  rtt_ms?: number | null;
+  instance_id: string;
+  instance_matched: boolean;
+  site_title?: string;
+  throughput_bps?: number | null;
+  error?: string | null;
+}
+
+export interface RouteState {
+  primary_url: string;
+  active_url: string;
+  is_local_active: boolean;
+  active_rtt_ms?: number | null;
+  active_throughput_bps?: number | null;
+  probes: EndpointProbeResult[];
+  last_probed_at: number;
+  last_switched_at: number;
+  probing: boolean;
+  pinned_instance_id?: string | null;
 }
 
 export interface PlatformHelperStatus {

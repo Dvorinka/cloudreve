@@ -7,6 +7,7 @@ import (
 	"github.com/cloudreve/Cloudreve/v4/ent"
 	"github.com/cloudreve/Cloudreve/v4/inventory"
 	"github.com/cloudreve/Cloudreve/v4/inventory/types"
+	"github.com/cloudreve/Cloudreve/v4/pkg/auth/requestinfo"
 	"github.com/stretchr/testify/require"
 )
 
@@ -252,4 +253,101 @@ func TestExplorerDefaultsValidation(t *testing.T) {
 		"default_share_order_direction":    "sideways",
 	})
 	require.Equal(t, &ExplorerDefaults{}, p.ExplorerDefaults(ctx))
+}
+
+func hostContext(host string) context.Context {
+	return context.WithValue(context.Background(), requestinfo.RequestInfoCtx{}, &requestinfo.RequestInfo{Host: host})
+}
+
+func TestIsPrivateOrLocalHost(t *testing.T) {
+	cases := []struct {
+		host string
+		want bool
+	}{
+		{"localhost", true},
+		{"127.0.0.1", true},
+		{"127.255.1.2", true},
+		{"10.0.0.1", true},
+		{"10.255.255.254", true},
+		{"172.16.0.1", true},
+		{"172.31.255.1", true},
+		{"172.32.0.1", false},
+		{"192.168.0.1", true},
+		{"192.169.0.1", false},
+		{"100.64.0.1", true},
+		{"100.127.255.1", true},
+		{"100.128.0.1", false},
+		{"169.254.1.1", true},
+		{"::1", true},
+		{"[::1]", true},
+		{"fe80::1", true},
+		{"nas.local", true},
+		{"printer.lan", true},
+		{"box.home.arpa", true},
+		{"cloud.example.com", false},
+		{"not-a-host", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.host, func(t *testing.T) {
+			require.Equal(t, tc.want, isPrivateOrLocalHost(tc.host))
+		})
+	}
+}
+
+func TestCDNBypassForPrivateNonPrimarySiteURL(t *testing.T) {
+	p := NewProvider(stubAdapter{
+		"siteURL": "https://public.example.com," +
+			"http://192.168.1.10:5212," +
+			"http://127.0.0.1:5212," +
+			"http://100.64.0.5:5212," +
+			"http://nas.local:5212," +
+			"https://mirror.example.com," +
+			"http://10.0.0.5:5212",
+		"download_cdn_shuffle": "1",
+		"download_cdn_routes":  "cdn=https://cdn.example.com",
+		"preview_cdn_routes":   "cdn=https://cdn.example.com",
+		"media_cdn_routes":     "cdn=https://cdn.example.com",
+	})
+
+	cases := []struct {
+		name        string
+		host        string
+		wantBypass  bool
+		wantSiteURL string
+	}{
+		{"primary public host still uses CDN", "public.example.com", false, "https://public.example.com"},
+		{"secondary private LAN bypasses CDN", "192.168.1.10:5212", true, "http://192.168.1.10:5212"},
+		{"loopback bypasses CDN", "127.0.0.1:5212", true, "http://127.0.0.1:5212"},
+		{"CGNAT mesh bypasses CDN", "100.64.0.5:5212", true, "http://100.64.0.5:5212"},
+		{"mDNS suffix bypasses CDN", "nas.local:5212", true, "http://nas.local:5212"},
+		{"secondary public host does not bypass", "mirror.example.com", false, "https://mirror.example.com"},
+		{"non-matching host does not bypass", "unrelated.example.com", false, "https://public.example.com"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := hostContext(tc.host)
+			if tc.wantBypass {
+				require.Equal(t, tc.wantSiteURL, p.DownloadURLBase(ctx).String())
+				require.Equal(t, tc.wantSiteURL, p.PreviewURLBase(ctx).String())
+				require.Equal(t, tc.wantSiteURL, p.MediaURLBase(ctx).String())
+				return
+			}
+			// Preview/media always pick the only configured CDN route when CDN
+			// routing is not bypassed.
+			require.Equal(t, "https://cdn.example.com", p.PreviewURLBase(ctx).String())
+			require.Equal(t, "https://cdn.example.com", p.MediaURLBase(ctx).String())
+			// Download shuffle stays in the site+CDN pool and can select CDN.
+			seenCDN := false
+			for i := 0; i < 300; i++ {
+				got := p.DownloadURLBase(ctx).String()
+				require.Contains(t, []string{tc.wantSiteURL, "https://cdn.example.com"}, got)
+				if got == "https://cdn.example.com" {
+					seenCDN = true
+				}
+			}
+			require.True(t, seenCDN)
+		})
+	}
 }

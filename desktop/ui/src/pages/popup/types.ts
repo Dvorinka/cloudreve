@@ -1,9 +1,17 @@
+export type RoutingMode = "auto" | "prefer_local" | "public_only";
+
 export interface DriveConfig {
   id: string;
   name: string;
   instance_url: string;
   sync_path: string;
   icon_path?: string;
+  alternate_urls?: string[];
+  routing_mode?: RoutingMode;
+  accent_color?: string | null;
+  active_endpoint?: string | null;
+  route_kind?: "lan" | "public" | string;
+  active_rtt_ms?: number | null;
 }
 
 export interface TaskProgress {

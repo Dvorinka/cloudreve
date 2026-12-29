@@ -48,6 +48,7 @@ class SyncFolderWorker(context: Context, params: WorkerParameters) :
         val root = DocumentFile.fromTreeUri(applicationContext, treeUri)
             ?: return Result.failure()
 
+        TransferNotifications.ensureChannels(applicationContext)
         createChannel()
 
         val synced = settings.syncedNow()
@@ -57,13 +58,24 @@ class SyncFolderWorker(context: Context, params: WorkerParameters) :
 
         // Resolve the pending set first so progress can say "x of y".
         val pending = walk(root, "").filter { it.signature !in synced }.take(MAX_PER_RUN)
+        if (pending.isNotEmpty()) {
+            TransferNotifications.safeSetForeground(
+                this,
+                NOTIF_ID,
+                progressNotification("Preparing folder sync...", 0, pending.size),
+            )
+        }
         pending.forEachIndexed { i, entry ->
             setProgress(BackgroundSync.progress(BackgroundSync.Kind.FOLDER, entry.name, i, pending.size))
             // Notification updates are throttled; setProgress above stays per-file.
             val now = System.currentTimeMillis()
             if (now - lastForeground >= FOREGROUND_INTERVAL_MS) {
                 lastForeground = now
-                setForeground(progressInfo(entry.name, uploaded))
+                TransferNotifications.safeSetForeground(
+                    this,
+                    NOTIF_ID,
+                    progressNotification(entry.name, uploaded, pending.size),
+                )
             }
             try {
                 ensureRemoteDirs(app, cfg.remoteFolder, entry.relativeDir, ensuredDirs)
@@ -77,11 +89,26 @@ class SyncFolderWorker(context: Context, params: WorkerParameters) :
                     tmp.delete()
                 }
             } catch (e: CancellationException) {
+                TransferNotifications.cancel(applicationContext, NOTIF_ID)
                 throw e
             } catch (_: Exception) {
-                // Skipped for this run — no failure set here, so a transient
+                // Skipped for this run - no failure set here, so a transient
                 // failure simply retries on the next pass.
             }
+        }
+        TransferNotifications.cancel(applicationContext, NOTIF_ID)
+        if (uploaded > 0) {
+            TransferNotifications.notifyIfAllowed(
+                applicationContext,
+                RESULT_NOTIF_ID,
+                TransferNotifications.statusNotification(
+                    applicationContext,
+                    smallIcon = android.R.drawable.stat_sys_upload_done,
+                    title = "Folder sync complete",
+                    text = "Uploaded $uploaded file${if (uploaded == 1) "" else "s"} to ${CrUri.displayName(cfg.remoteFolder)}",
+                    contentIntent = TransferNotifications.openAppIntent(applicationContext, tab = "activity", requestCode = RESULT_NOTIF_ID),
+                ),
+            )
         }
         return Result.success()
     }
@@ -144,19 +171,21 @@ class SyncFolderWorker(context: Context, params: WorkerParameters) :
         return tmp
     }
 
-    private fun progressInfo(text: String, done: Int): ForegroundInfo {
-        val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+    private fun progressNotification(text: String, done: Int, total: Int) =
+        NotificationCompat.Builder(applicationContext, TransferNotifications.CHANNEL_PROGRESS)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setContentTitle("Cloudreve folder sync")
-            .setContentText(if (done == 0) text else "$text ($done uploaded)")
+            .setContentText(if (total > 0) "$text ($done/$total)" else text)
+            .setProgress(total.coerceAtLeast(1), done.coerceIn(0, total.coerceAtLeast(1)), total <= 0)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(TransferNotifications.openAppIntent(applicationContext, tab = "activity"))
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "Cancel",
+                WorkManager.getInstance(applicationContext).createCancelPendingIntent(id),
+            )
             .build()
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ForegroundInfo(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            ForegroundInfo(NOTIF_ID, notification)
-        }
-    }
 
     private fun createChannel() {
         val manager =
@@ -171,6 +200,7 @@ class SyncFolderWorker(context: Context, params: WorkerParameters) :
         private const val WORK_ONCE = "sync_folder_once"
         private const val CHANNEL_ID = "sync_folder"
         private const val NOTIF_ID = 44
+        private const val RESULT_NOTIF_ID = 4401
         private const val MAX_PER_RUN = 100
         private const val FOREGROUND_INTERVAL_MS = 500L
 

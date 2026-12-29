@@ -579,6 +579,122 @@ it("uploads an explicitly recursive local tree in parent-first order and stops o
   expect(z.b.uploads.create).not.toHaveBeenCalled();
 });
 
+it("uses synced folder view ordering and supports inspecting and patching the view", async () => {
+  const synced = context(["ls", "/my/docs"]);
+
+  await listing(synced.c);
+  expect(synced.b.files.list.mock.calls[0]?.[1]).toMatchObject({ prefer_view: true });
+
+  const baseView = {
+    page_size: 100,
+    order: "name",
+    order_direction: "asc",
+    view: "grid",
+    thumbnail: true,
+    gallery_width: 110,
+  };
+
+  const show = context(["view", "/my/docs", "--json"]);
+
+  show.b.files.list.mockResolvedValue({
+    files: [],
+    pagination: { page: 0, page_size: 100, total_items: 0 },
+    props: {},
+    view: baseView,
+    view_sync: true,
+  } as never);
+
+  await files(show.c);
+
+  expect(JSON.parse(show.stdout()).data).toEqual({
+    uri: "cloudreve://my/docs",
+    view_sync: true,
+    view: baseView,
+  });
+
+  const update = context([
+    "view",
+    "/my/docs",
+    "--layout",
+    "gallery",
+    "--order",
+    "size",
+    "--order-direction",
+    "desc",
+    "--gallery-width",
+    "220",
+    "--page-size",
+    "150",
+    "--no-thumbnail",
+  ]);
+
+  update.b.files.list.mockResolvedValue({
+    files: [],
+    pagination: { page: 0, page_size: 100, total_items: 0 },
+    props: {},
+    view: baseView,
+    view_sync: true,
+  } as never);
+
+  await files(update.c);
+
+  expect(update.b.files.patchView).toHaveBeenCalledWith(
+    "cloudreve://my/docs",
+    {
+      ...baseView,
+      view: "gallery",
+      order: "size",
+      order_direction: "desc",
+      gallery_width: 220,
+      page_size: 150,
+      thumbnail: false,
+    },
+    update.c.signal,
+  );
+
+  const reset = context(["view", "/my/docs", "--reset"]);
+
+  await files(reset.c);
+  expect(reset.b.files.patchView).toHaveBeenCalledWith("cloudreve://my/docs", null, reset.c.signal);
+  expect(reset.b.files.list).not.toHaveBeenCalled();
+
+  for (const [args, message] of [
+    [["view", "/my/docs", "--reset", "--layout", "list"], "combined"],
+    [["view", "/my/docs", "--gallery-width", "10"], "between"],
+    [["view", "/my/docs", "--page-size", "10"], "between"],
+    [["view", "/share/abc/", "--reset"], "personal folders"],
+  ] as const) {
+    await expect(files(context([...args]).c)).rejects.toThrow(message);
+  }
+
+  const unavailable = context(["view", "/my/docs", "--layout", "gallery"]);
+
+  unavailable.b.files.list.mockResolvedValue({
+    files: [],
+    pagination: { page: 0, page_size: 100, total_items: 0 },
+    props: {},
+  } as never);
+
+  await expect(files(unavailable.c)).rejects.toThrow("view sync");
+
+  const legacy = context(["view", "/my/docs", "--layout", "list"]);
+
+  legacy.b.files.list.mockResolvedValue({
+    files: [],
+    pagination: { page: 0, page_size: 100, total_items: 0 },
+    props: {},
+    view: baseView,
+  } as never);
+
+  await files(legacy.c);
+
+  expect(legacy.b.files.patchView).toHaveBeenCalledWith(
+    "cloudreve://my/docs",
+    { ...baseView, view: "list" },
+    legacy.c.signal,
+  );
+});
+
 it("saves editor changes against the original SDK text entity and preserves conflicts", async () => {
   const x = context(["edit", "/my/a", "--editor", "fixture-editor"]);
 

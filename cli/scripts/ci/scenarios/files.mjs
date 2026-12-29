@@ -110,6 +110,16 @@ export async function files(c) {
 
   prove("ls", "Exact directory membership, not merely a nonempty response");
 
+  const folderView = await call("view", [path()]);
+
+  assert.equal(folderView.uri, uri());
+  assert.equal(folderView.view_sync, false);
+
+  prove(
+    "view",
+    "Folder view inspection resolves the owned directory URI and reports sync capability",
+  );
+
   const temporary = await call("url", [path("note.txt"), "--preview"]);
 
   c.secret(temporary.url);

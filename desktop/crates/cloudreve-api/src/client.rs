@@ -6,7 +6,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock as StdRwLock};
 use tokio::sync::{Mutex, RwLock};
 
 const API_PREFIX: &str = "/api/v4";
@@ -155,6 +155,9 @@ pub type OnCredentialInvalid =
 /// Main Cloudreve API client
 pub struct Client {
     pub(crate) config: ClientConfig,
+    /// Active base URL; swappable at runtime when endpoint routing selects a
+    /// verified alternate (or falls back to the primary).
+    base_url: Arc<StdRwLock<String>>,
     pub(crate) http_client: HttpClient,
     pub(crate) tokens: Arc<RwLock<TokenStore>>,
     refresh_lock: Arc<Mutex<()>>,
@@ -175,8 +178,10 @@ impl Client {
 
         let http_client = builder.build().expect("Failed to create HTTP client");
 
+        let base_url = Arc::new(StdRwLock::new(config.base_url.clone()));
         Self {
             config,
+            base_url,
             http_client,
             tokens: Arc::new(RwLock::new(TokenStore::new())),
             refresh_lock: Arc::new(Mutex::new(())),
@@ -432,9 +437,26 @@ impl Client {
         Ok(token.access_token)
     }
 
+    /// Return the currently active base URL.
+    pub fn base_url(&self) -> String {
+        self.base_url
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_else(|_| self.config.base_url.clone())
+    }
+
+    /// Swap the base URL used for subsequent requests. The value is normalized
+    /// the same way as `ClientConfig::new`.
+    pub fn set_base_url(&self, base_url: impl Into<String>) {
+        let normalized = normalize_site_url(&base_url.into());
+        if let Ok(mut guard) = self.base_url.write() {
+            *guard = normalized;
+        }
+    }
+
     /// Build the full URL for an API endpoint
     pub(crate) fn build_url(&self, path: &str) -> String {
-        format!("{}{}{}", self.config.base_url, API_PREFIX, path)
+        format!("{}{}{}", self.base_url(), API_PREFIX, path)
     }
 
     /// Internal send method that handles the actual HTTP request
@@ -626,6 +648,26 @@ mod site_url_tests {
         assert_eq!(
             normalize_site_url("http://192.168.1.10:5212"),
             "http://192.168.1.10:5212"
+        );
+    }
+}
+
+#[cfg(test)]
+mod base_url_tests {
+    use super::{Client, ClientConfig};
+
+    #[test]
+    fn swaps_active_base_url_at_runtime() {
+        let client = Client::new(ClientConfig::new("https://primary.example.com"));
+        assert_eq!(
+            client.build_url("/user/me"),
+            "https://primary.example.com/api/v4/user/me"
+        );
+        client.set_base_url("http://10.0.0.5:5212/");
+        assert_eq!(client.base_url(), "http://10.0.0.5:5212");
+        assert_eq!(
+            client.build_url("/user/me"),
+            "http://10.0.0.5:5212/api/v4/user/me"
         );
     }
 }

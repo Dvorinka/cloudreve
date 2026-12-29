@@ -78,6 +78,7 @@ class CameraUploadWorker(context: Context, params: WorkerParameters) :
         if (!runLock.tryLock()) return Result.success()
 
         try {
+            TransferNotifications.ensureChannels(applicationContext)
             ensureChannel(applicationContext)
             val started = SystemClock.elapsedRealtime()
             var backlog = -1
@@ -87,7 +88,16 @@ class CameraUploadWorker(context: Context, params: WorkerParameters) :
             while (!isStopped) {
                 if (settings.snapshotNow().paused) return Result.success()
                 val pending = pendingRows(cfg)
-                if (backlog < 0) backlog = pending.size
+                if (backlog < 0) {
+                    backlog = pending.size
+                    if (backlog > 0) {
+                        TransferNotifications.safeSetForeground(
+                            this,
+                            NOTIF_ID,
+                            progressNotification("Preparing backup...", 0, backlog),
+                        )
+                    }
+                }
                 if (pending.isEmpty()) break
                 if (remoteIndex == null) {
                     // One recursive listing of the backup root (500 files per request)
@@ -115,7 +125,11 @@ class CameraUploadWorker(context: Context, params: WorkerParameters) :
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastForeground >= FOREGROUND_INTERVAL_MS) {
                         lastForeground = now
-                        setForeground(progressInfo("Backing up ${row.name}", done, total))
+                        TransferNotifications.safeSetForeground(
+                            this,
+                            NOTIF_ID,
+                            progressNotification("Backing up ${row.name}", done, total),
+                        )
                     }
                     when (backUp(cfg, row)) {
                         Outcome.DONE -> done++
@@ -127,6 +141,20 @@ class CameraUploadWorker(context: Context, params: WorkerParameters) :
 
             if (!isStopped && System.currentTimeMillis() - cfg.lastReconcileAt > RECONCILE_EVERY_MS) {
                 reconcile(cfg)
+            }
+            TransferNotifications.cancel(applicationContext, NOTIF_ID)
+            if (done > 0) {
+                TransferNotifications.notifyIfAllowed(
+                    applicationContext,
+                    RESULT_NOTIF_ID,
+                    TransferNotifications.statusNotification(
+                        applicationContext,
+                        smallIcon = android.R.drawable.stat_sys_upload_done,
+                        title = "Camera backup complete",
+                        text = "Backed up $done new item${if (done == 1) "" else "s"}",
+                        contentIntent = TransferNotifications.openAppIntent(applicationContext, tab = "activity", requestCode = RESULT_NOTIF_ID),
+                    ),
+                )
             }
             settings.markRun()
             return Result.success()
@@ -336,25 +364,23 @@ class CameraUploadWorker(context: Context, params: WorkerParameters) :
         return Staged(tmp, sha)
     }
 
-    private fun progressInfo(text: String, index: Int, total: Int): ForegroundInfo {
+    private fun progressNotification(text: String, index: Int, total: Int) = run {
         val pause = PendingIntent.getBroadcast(
             applicationContext, 0,
             Intent(applicationContext, CameraUploadActionReceiver::class.java)
                 .setAction(CameraUploadActionReceiver.ACTION_PAUSE),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+        NotificationCompat.Builder(applicationContext, TransferNotifications.CHANNEL_PROGRESS)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setContentTitle("Cloudreve camera backup")
             .setContentText("$text (${index + 1}/$total)")
+            .setProgress(total.coerceAtLeast(1), index.coerceIn(0, total.coerceAtLeast(1)), total <= 0)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(TransferNotifications.openAppIntent(applicationContext, tab = "activity"))
             .addAction(0, "Pause", pause)
             .build()
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ForegroundInfo(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            ForegroundInfo(NOTIF_ID, notification)
-        }
     }
 
     companion object {
@@ -364,6 +390,7 @@ class CameraUploadWorker(context: Context, params: WorkerParameters) :
         private const val WORK_CONTINUE = "camera_upload_continue"
         internal const val CHANNEL_ID = "camera_upload"
         private const val NOTIF_ID = 42
+        private const val RESULT_NOTIF_ID = 4201
         /** The "paused" notification the action receiver posts; distinct so cancelling
          *  it never touches the foreground-service notification above. */
         internal const val PAUSED_NOTIF_ID = 43

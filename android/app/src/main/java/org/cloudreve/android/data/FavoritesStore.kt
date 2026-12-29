@@ -10,11 +10,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import org.cloudreve.android.util.CrUri
 
 private val Context.favoritesStore by preferencesDataStore(name = "favorites")
 
 @Serializable
 data class FavoriteEntry(
+    /** Account owning this offline copy; default keeps pre-multi-account entries intact. */
+    val accountId: String = AccountStore.DEFAULT_ACCOUNT_ID,
     /** cloudreve:// URI of the remote file. */
     val path: String,
     val name: String,
@@ -22,14 +25,15 @@ data class FavoriteEntry(
     /** Absolute local path under filesDir/offline. */
     val localFile: String,
     val savedAt: Long,
-    /** Remote updated_at at download time — staleness signal for refresh. */
+    /** Remote updated_at at download time - staleness signal for refresh. */
     val remoteUpdatedAt: String = "",
-)
+) {
+    val canonicalKey: String get() = "$accountId|${CrUri.canonical(path)}"
+}
 
 /**
- * Offline-favorite registry: remote path → downloaded local copy.
- * JSON list in DataStore — jarvis: ceiling a few hundred entries,
- * upgrade to Room if sync status or per-file history is ever needed.
+ * Offline-favorite registry: (accountId, remote path) -> downloaded local copy.
+ * JSON list in DataStore.
  */
 class FavoritesStore(private val context: Context) {
 
@@ -43,19 +47,31 @@ class FavoritesStore(private val context: Context) {
         decode(it[Keys.entriesJson])
     }
 
+    fun entriesFor(accountId: String): Flow<List<FavoriteEntry>> = entries.map { list ->
+        list.filter { it.accountId == accountId }
+    }
+
     suspend fun listNow(): List<FavoriteEntry> = entries.first()
+
+    suspend fun find(accountId: String, path: String): FavoriteEntry? {
+        val key = "$accountId|${CrUri.canonical(path)}"
+        return listNow().firstOrNull { it.canonicalKey == key }
+    }
 
     suspend fun put(entry: FavoriteEntry) {
         context.favoritesStore.edit { prefs ->
             val list = decode(prefs[Keys.entriesJson])
-                .filterNot { it.path == entry.path } + entry
+                .filterNot { it.canonicalKey == entry.canonicalKey } + entry
             prefs[Keys.entriesJson] = json.encodeToString(list)
         }
     }
 
-    suspend fun remove(path: String) {
+    suspend fun remove(path: String, accountId: String = AccountStore.DEFAULT_ACCOUNT_ID) {
+        val key = "$accountId|${CrUri.canonical(path)}"
         context.favoritesStore.edit { prefs ->
-            val list = decode(prefs[Keys.entriesJson]).filterNot { it.path == path }
+            val list = decode(prefs[Keys.entriesJson]).filterNot {
+                it.canonicalKey == key || (accountId == AccountStore.DEFAULT_ACCOUNT_ID && it.path == path)
+            }
             prefs[Keys.entriesJson] = json.encodeToString(list)
         }
     }

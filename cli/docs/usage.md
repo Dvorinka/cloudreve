@@ -20,6 +20,20 @@ cr cat /my/notes.txt
 cr rm /my/renamed.pdf
 ```
 
+`ls` follows each folder's synced view preferences unless `--order-by` or
+`--order-direction` overrides them. The effective layout and sort can be inspected or changed:
+
+```sh
+cr view /my/Documents
+cr view /my/Documents --layout gallery --order size --order-direction desc
+cr view /my/Documents --no-thumbnail --gallery-width 220
+cr view /my/Documents --reset
+```
+
+`--reset` removes the folder override so it inherits from its parent again. Partial updates
+preserve the columns and other preferences configured in the web app or Android app.
+View writes require a personal folder and a server with view sync enabled.
+
 `rm` moves entries to trash. Permanent deletion requires `--permanent --yes`, plus
 `--recursive` for directories. Overwriting downloads or uploads requires `--overwrite`.
 `touch` creates an absent empty file; it does not change existing timestamps. Downloads

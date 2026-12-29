@@ -160,7 +160,43 @@ export default function DriveChips({
                 />
               ) : undefined
             }
-            label={drive.name}
+            label={
+              <Box
+                component="span"
+                sx={{ display: "inline-flex", alignItems: "center", gap: 0.5 }}
+              >
+                {drive.accent_color && (
+                  <Box
+                    component="span"
+                    sx={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: "50%",
+                      bgcolor: drive.accent_color,
+                      flexShrink: 0,
+                    }}
+                  />
+                )}
+                <span>{drive.name}</span>
+                {drive.route_kind === "lan" && (
+                  <Box
+                    component="span"
+                    sx={{
+                      fontSize: "0.58rem",
+                      fontWeight: 700,
+                      lineHeight: 1.2,
+                      letterSpacing: 0.2,
+                      px: 0.4,
+                      borderRadius: 0.5,
+                      bgcolor: "action.selected",
+                      color: "text.secondary",
+                    }}
+                  >
+                    LAN
+                  </Box>
+                )}
+              </Box>
+            }
             size="small"
             selected={selectedDrive === drive.id}
             onClick={() => onDriveSelect(drive.id)}
