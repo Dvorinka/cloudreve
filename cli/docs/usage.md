@@ -158,7 +158,8 @@ output: interrupted streams can be incomplete.
 
 Listings traverse all pages unless explicitly limited with `--limit`. JSON includes
 pagination metadata. `--no-prompt`, redirected streams, and JSON mode disable interactive
-prompts. Color respects `NO_COLOR` and `TERM=dumb`.
+prompts. Color respects `NO_COLOR` and `TERM=dumb`. For slow links, set
+`CLOUDREVE_REQUEST_TIMEOUT_MS` to override the 30-second authenticated request timeout.
 
 | Exit status | Meaning                                |
 | ----------- | -------------------------------------- |

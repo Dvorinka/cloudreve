@@ -39,6 +39,25 @@ import type { Terminal } from "./platform/terminal.js";
 import { CliError } from "./output/errors.js";
 import type { Invocation } from "./input.js";
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+
+/** Network timeout for authenticated API requests; env override helps slow links and CI. */
+export function requestTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.CLOUDREVE_REQUEST_TIMEOUT_MS;
+
+  if (raw === undefined || raw === "") {
+    return DEFAULT_REQUEST_TIMEOUT_MS;
+  }
+
+  const value = Number(raw);
+
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new CliError("usage", "CLOUDREVE_REQUEST_TIMEOUT_MS must be a positive integer");
+  }
+
+  return value;
+}
+
 /** Bind one invocation to its selected account, platform services, and cancellation signal. */
 export async function compose(
   inv: Invocation,
@@ -55,6 +74,7 @@ export async function compose(
   );
 
   const credentials = new Credentials(state);
+  const timeoutMs = requestTimeoutMs(env);
 
   let config = await state.config();
 
@@ -177,7 +197,7 @@ export async function compose(
       found = validateServerVersion(p.endpoint, (url, init) =>
         endpointTransportFor(p).transport(url, {
           ...init,
-          signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
         }),
       );
 
@@ -211,7 +231,7 @@ export async function compose(
 
         return endpointTransportFor(p).transport(url, init);
       },
-      timeoutMs: 30000,
+      timeoutMs,
     });
 
     if (signal.aborted) {

@@ -66,8 +66,8 @@ jobs:
       # Go build + module caches for 11 cross-compiled targets exceed the
       # work-root disk budget; the shared runner toolcache lives outside it
       # and persists between jobs, so builds also get faster.
-      GOCACHE: /kern/cache/go-build
-      GOMODCACHE: /kern/cache/go-mod
+      GOCACHE: /kern/cache/gocache
+      GOMODCACHE: /kern/cache/gomod
       YARN_CACHE_FOLDER: /kern/cache/yarn
     steps:
       # Full fetch so goreleaser's changger and retag-floating.sh can
@@ -83,9 +83,13 @@ jobs:
           node-version: 22
           cache: yarn
           cache-dependency-path: frontend/yarn.lock
+      - name: Resolve Go toolchain
+        id: go
+        run: echo "version=$(awk '$1 == "toolchain" { sub(/^go/, "", $2); print $2 }' go.mod)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: ${{ steps.go.outputs.version }}
+          cache: false
       # Mirror checkouts on KERN runners before v0.19.3 omit tags on SHA
       # fetches; ensure tags exist locally for GoReleaser.
       - name: Fetch git tags

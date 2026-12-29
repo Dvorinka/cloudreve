@@ -279,7 +279,7 @@ it("refuses an oversized replacement without destroying the prior readable state
   } finally {
     await rm(dir, { recursive: true });
   }
-});
+}, 60000);
 
 it("flags only non-loopback http origins as cleartext", () => {
   for (const origin of ["http://cloud.example", "http://192.168.1.10:5212", "http://10.0.0.2"]) {

@@ -1,9 +1,8 @@
 name: CI
 
 on:
-  push:
-    branches: [master]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -15,6 +14,7 @@ jobs:
   # skipped via `if:` report Success, so required checks still pass.
   changes:
     runs-on: [self-hosted, linux, x64]
+    priority: 60
     timeout-minutes: 5
     outputs:
       backend: ${{ steps.f.outputs.backend }}
@@ -22,6 +22,7 @@ jobs:
       desktop: ${{ steps.f.outputs.desktop }}
       android: ${{ steps.f.outputs.android }}
       cli: ${{ steps.f.outputs.cli }}
+      cli_e2e: ${{ steps.f.outputs.cli_e2e }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -48,11 +49,25 @@ jobs:
             cli:
               - 'cli/**'
               - '.github/workflows/ci.yml'
+            cli_e2e:
+              - 'cli/src/**'
+              - '!cli/src/version.ts'
+              - 'cli/scripts/**'
+              - 'cli/tests/**'
+              - 'cli/docs/**'
+              - 'cli/README.md'
+              - 'cli/bun.lock'
+              - 'cli/mise.*'
+              - 'cli/tsconfig*.json'
+              - 'cli/vitest*.ts'
+              - 'cli/eslint.config.mjs'
+              - '.github/workflows/ci.yml'
 
   backend:
     needs: changes
     if: needs.changes.outputs.backend == 'true'
     runs-on: [self-hosted, linux, x64]
+    priority: 60
     timeout-minutes: 30
     env:
       # Same OOM guard as the release job: KERN caps jobs near 6g and an
@@ -61,10 +76,13 @@ jobs:
       GOMEMLIMIT: "4GiB"
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve Go toolchain
+        id: go
+        run: echo "version=$(awk '$1 == "toolchain" { sub(/^go/, "", $2); print $2 }' go.mod)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
-          cache: true
+          go-version: ${{ steps.go.outputs.version }}
+          cache: false
       - name: Placeholder embedded assets
         run: python3 -c "import zipfile; zipfile.ZipFile('application/statics/assets.zip','w').writestr('assets/build/.keep','')"
       - run: go build ./...
@@ -75,6 +93,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.frontend == 'true'
     runs-on: [self-hosted, linux, x64]
+    priority: 60
     timeout-minutes: 20
     defaults:
       run:
@@ -86,7 +105,7 @@ jobs:
           node-version: 22
           cache: yarn
           cache-dependency-path: frontend/yarn.lock
-      - run: yarn install --frozen-lockfile --network-timeout 1000000
+      - run: yarn install --frozen-lockfile --prefer-offline --network-timeout 1000000
       - run: yarn build
         env:
           # Same 4g cap as .build/build-assets.sh — the release pipeline
@@ -103,6 +122,7 @@ jobs:
       matrix:
         ro: [[self-hosted, linux, x64], [self-hosted, windows, x64], [self-hosted, macos, x64]]
     runs-on: ${{ matrix.ro }}
+    priority: 60
     timeout-minutes: 60
     defaults:
       run:
@@ -117,9 +137,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: desktop
+      - name: Use persistent Cargo target cache
+        shell: bash
+        run: echo "CARGO_TARGET_DIR=$KERN_CACHE_DIR/cargo-target" >> "$GITHUB_ENV"
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -133,6 +153,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.android == 'true'
     runs-on: [self-hosted, linux, x64]
+    priority: 60
     timeout-minutes: 30
     defaults:
       run:
@@ -188,57 +209,9 @@ jobs:
           fi
           java -version
           echo "JAVA_HOME=$(cd "$(dirname "$(command -v java)")/.." && pwd)" >> "$GITHUB_ENV"
-      - name: Configure Gradle home
-        # KERN exports GRADLE_USER_HOME=/kern/cache/gradle, but on some
-        # runner hosts that tree is root-owned and uid-1000 jobs get EACCES
-        # when setup-gradle writes init.d. Use a writable per-job home,
-        # seed the same fleet mirror init script, and keep the warm
-        # dependency cache read-only via GRADLE_RO_DEP_CACHE when present.
-        run: |
-          set -e
-          gh="$RUNNER_TEMP/gradle-home"
-          mkdir -p "$gh/init.d"
-          cat > "$gh/init.d/kern-mirror.init.gradle" <<'GRADLE_INIT_EOF'
-          // KERN-managed: fleet Maven Central mirror. Do not edit — the runner
-          // rewrites this file on every job.
-          // Inserted FIRST everywhere Gradle resolves artifacts so repo.maven.apache.org
-          // becomes the fallback, not the default. Nothing is removed.
-          // KERN_MAVEN_MIRROR overrides the URL (e.g. a LAN pull-through cache).
-          def mirrorUrl = System.getenv('KERN_MAVEN_MIRROR') ?: 'https://maven-central.storage-download.googleapis.com/maven2/'
-          def addMirror
-          addMirror = { repos ->
-              if (repos.findByName('kern-central-mirror') == null) {
-                  // allowInsecureProtocol: the fleet LAN pull-through mirror is
-                  // plain http on the trusted segment; Gradle >= 7 refuses http
-                  // repos without the opt-in or every resolve fails outright.
-                  repos.maven { url mirrorUrl; name 'kern-central-mirror'; allowInsecureProtocol = true }
-                  def repo = repos.findByName('kern-central-mirror')
-                  repos.remove(repo)
-                  repos.add(0, repo)
-              }
-          }
-          gradle.settingsEvaluated { settings ->
-              try { addMirror(settings.pluginManagement.repositories) } catch (Throwable ignored) {}
-              try { addMirror(settings.dependencyResolutionManagement.repositories) } catch (Throwable ignored) {}
-              def mode = ''
-              try { mode = settings.dependencyResolutionManagement.repositoriesMode.get().name() } catch (Throwable ignored) {}
-              if (mode != 'FAIL_ON_PROJECT_REPOS') {
-                  settings.gradle.projectsLoaded {
-                      settings.gradle.rootProject { root ->
-                          root.allprojects { p ->
-                              addMirror(p.buildscript.repositories)
-                              addMirror(p.repositories)
-                          }
-                      }
-                  }
-              }
-          }
-          GRADLE_INIT_EOF
-          echo "GRADLE_USER_HOME=$gh" >> "$GITHUB_ENV"
-          if [ -d /kern/cache/gradle/caches/modules-2 ]; then
-            echo "GRADLE_RO_DEP_CACHE=/kern/cache/gradle/caches/modules-2" >> "$GITHUB_ENV"
-          fi
-
+      # KERN exports GRADLE_USER_HOME=/kern/cache/gradle and seeds the fleet
+      # Maven mirror there. android/gradle.properties enables the build cache,
+      # so using the default home keeps compiled tasks warm across jobs.
       - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew :app:assembleDebug --console=plain
 
@@ -249,10 +222,14 @@ jobs:
     needs: changes
     if: needs.changes.outputs.cli == 'true'
     runs-on: [self-hosted, linux, x64]
+    priority: 60
     timeout-minutes: 15
     defaults:
       run:
         working-directory: cli
+    env:
+      MISE_DATA_DIR: /kern/cache/mise
+      MISE_CACHE_DIR: /kern/cache/mise-cache
     steps:
       - uses: actions/checkout@v4
       - name: Ensure git worktree config
@@ -267,12 +244,17 @@ jobs:
   # without Docker fails here alone, not the required check gate.
   cli-e2e:
     needs: changes
-    if: needs.changes.outputs.cli == 'true'
+    if: needs.changes.outputs.cli_e2e == 'true'
     runs-on: [self-hosted, linux, x64]
+    priority: 60
     timeout-minutes: 30
     defaults:
       run:
         working-directory: cli
+    env:
+      MISE_DATA_DIR: /kern/cache/mise
+      MISE_CACHE_DIR: /kern/cache/mise-cache
+      CLOUDREVE_REQUEST_TIMEOUT_MS: "90000"
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2

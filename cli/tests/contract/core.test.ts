@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { validate } from "../../src/main.js";
+import { requestTimeoutMs } from "../../src/composition.js";
 import { CliError, errorResult } from "../../src/output/errors.js";
 import { entry, format, safe } from "../../src/output/format.js";
 import { arg, commandPaths, flag, help, numberFlag, parse } from "../../src/program.js";
@@ -292,4 +293,15 @@ it("formats only human timestamps under an explicit timezone", () => {
   expect(format(data, false, false, false, "America/New_York")).toContain("America/New_York");
   expect(JSON.parse(format(data, true, false, false, "America/New_York")).data).toEqual(data);
   expect(() => parse(["stat", "/my/a", "--timezone", "Not/A_Zone"])).toThrow("timezone");
+});
+
+it("reads a positive request timeout override", () => {
+  expect(requestTimeoutMs({})).toBe(30000);
+  expect(requestTimeoutMs({ CLOUDREVE_REQUEST_TIMEOUT_MS: "90000" })).toBe(90000);
+
+  for (const value of ["0", "-1", "1.5", "NaN", "never"]) {
+    expect(() => requestTimeoutMs({ CLOUDREVE_REQUEST_TIMEOUT_MS: value })).toThrow(
+      "CLOUDREVE_REQUEST_TIMEOUT_MS",
+    );
+  }
 });
