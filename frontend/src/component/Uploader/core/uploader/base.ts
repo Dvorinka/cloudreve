@@ -64,6 +64,7 @@ const resumePolicy = [
   PolicyType.s3,
   PolicyType.ks3,
 ];
+const fingerprintedPolicy = [...resumePolicy, PolicyType.cos, PolicyType.obs];
 const deleteUploadSessionDelay = 500;
 
 export const uploadPromisePool: {
@@ -135,7 +136,29 @@ export default abstract class Base {
   public run = async () => {
     this.logger.info("Start upload task, create upload session...");
     this.transit(Status.preparing);
-    const cachedInfo = utils.getResumeCtx(this.task, this.logger);
+
+    // Bind resumable progress to the file content, not just name/size/mtime:
+    // two different files with the same metadata must never share chunks.
+    if (fingerprintedPolicy.includes(this.task.policy.type)) {
+      try {
+        this.task.fileHash = await utils.sha256File(this.task.file);
+      } catch (e) {
+        this.logger.warn("Failed to fingerprint file for resume safety; starting a fresh upload:", e);
+        this.task.fileHash = `unavailable-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      }
+    }
+
+    let cachedInfo = utils.getResumeCtx(this.task, this.logger);
+    if (
+      cachedInfo != null &&
+      this.task.fileHash != null &&
+      cachedInfo.fileHash !== this.task.fileHash
+    ) {
+      this.logger.warn(
+        "Resume context belongs to different file content; starting a fresh upload without discarding the pending session.",
+      );
+      cachedInfo = null;
+    }
     if (cachedInfo == null) {
       const crUri = new CrUri(this.task.dst);
       crUri.join(this.task.name);
@@ -148,10 +171,13 @@ export default abstract class Base {
       // initialization cycle (store -> slices -> uploader core -> store).
       const { store } = await import("../../../../redux/store.ts");
       if (store.getState().siteConfig.basic.config.upload_dedup && !this.task.policy.encryption) {
-        try {
-          hash = await utils.sha256File(this.task.file);
-        } catch (e) {
-          this.logger.warn("Failed to hash file for dedup, uploading without hash:", e);
+        hash = this.task.fileHash;
+        if (!hash) {
+          try {
+            hash = await utils.sha256File(this.task.file);
+          } catch (e) {
+            this.logger.warn("Failed to hash file for dedup, uploading without hash:", e);
+          }
         }
       }
       this.task.session = await createUploadSession(

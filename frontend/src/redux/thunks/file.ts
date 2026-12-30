@@ -1173,6 +1173,7 @@ export function walk(
   callback: (f: FileResponse[], relativePath: string) => Promise<unknown>,
   walkedSymbolicLinks: string[] = [],
   relativePath: string = "",
+  onError?: (error: unknown, path: string) => Promise<unknown> | unknown,
 ): AppThunk {
   return async (dispatch, _getState) => {
     await callback(files, relativePath);
@@ -1188,19 +1189,30 @@ export function walk(
             continue;
           }
         }
+        const path = (relativePath == "" ? "" : relativePath + "/") + f.name;
+        const allChildren: FileResponse[] = [];
+        let pageError: unknown = null;
         try {
-          const allChildren: FileResponse[] = [];
           let nextToken: string | undefined = undefined;
           let page: number | undefined = undefined;
           while (true) {
-            const children: ListResponse = await dispatch(
-              getFileList({
-                next_page_token: nextToken,
-                page,
-                uri,
-                page_size: 1000,
-              }),
-            );
+            let children: ListResponse;
+            try {
+              children = await dispatch(
+                getFileList({
+                  next_page_token: nextToken,
+                  page,
+                  uri,
+                  page_size: 1000,
+                }),
+              );
+            } catch (e) {
+              if (e instanceof Error && e.name == "AbortError") {
+                return;
+              }
+              pageError = e;
+              break;
+            }
             allChildren.push(...children.files);
             if (children.pagination.total_items) {
               page = (page ?? 0) + 1;
@@ -1219,12 +1231,20 @@ export function walk(
               break;
             }
           }
-          const path = (relativePath == "" ? "" : relativePath + "/") + f.name;
-          await dispatch(walk(allChildren, callback, walkedSymbolicLinks, path));
         } catch (e) {
-          console.warn("Failed to load children", e);
-          if (e instanceof Error && e.name == "AbortError") {
-            return;
+          pageError = e;
+        }
+
+        // Walk entries already fetched before a later page failed so the
+        // caller can process healthy items and explicitly report the gap.
+        if (allChildren.length > 0) {
+          await dispatch(walk(allChildren, callback, walkedSymbolicLinks, path, onError));
+        }
+        if (pageError != null) {
+          if (onError) {
+            await onError(pageError, path);
+          } else {
+            console.warn("Failed to load children", pageError);
           }
         }
       }

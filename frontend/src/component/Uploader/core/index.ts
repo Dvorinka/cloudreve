@@ -167,6 +167,8 @@ export default class UploadManager {
         throw new UploaderError(UploaderErrorName.NoPolicySelected, "No policy selected.");
       }
 
+      const policy = this.policy;
+      const overwrite = this.overwrite;
       const input = type == SelectType.File ? this.fileInput : this.directoryInput;
       // Some mobile pickers deliver multi-selections via several `change`
       // events; the first resolve would swallow the rest. Accumulate and
@@ -179,7 +181,7 @@ export default class UploadManager {
           files = files.concat(Array.from(target.files));
         }
         clearTimeout(timer);
-        timer = setTimeout(() => this.addFiles(files, dst, resolve, reject), 400);
+        timer = setTimeout(() => this.addFiles(files, dst, resolve, reject, undefined, policy, overwrite), 400);
       };
       input.value = "";
       input.click();
@@ -208,8 +210,11 @@ export default class UploadManager {
     if (!this.currentPath) {
       return undefined;
     }
+    const dst = this.currentPath;
+    const policy = this.policy;
+    const overwrite = this.overwrite;
     const uploaders = await new Promise<Base[]>((resolve, reject) =>
-      this.addFiles(files, this.currentPath ?? defaultPath, resolve, reject, getName),
+      this.addFiles(files, dst ?? defaultPath, resolve, reject, getName, policy, overwrite),
     );
     if (promiseIds) {
       uploaders.forEach((u, i) => {
@@ -245,6 +250,8 @@ export default class UploadManager {
     resolve: (value: Base[] | PromiseLike<Base[]>) => void,
     reject: (reason?: unknown) => void,
     getName?: (file: File) => string,
+    policy: StoragePolicy | undefined = this.policy,
+    overwrite: boolean | undefined = this.overwrite,
   ) => {
     let files: File[] = [];
     if (ev instanceof Event) {
@@ -260,15 +267,18 @@ export default class UploadManager {
     if (files.length > 0) {
       let uploaders: Base[] = [];
       try {
+        if (!policy) {
+          throw new UploaderError(UploaderErrorName.NoPolicySelected, "No policy selected.");
+        }
         uploaders = files.map((file): Base => {
           return this.dispatchUploader({
             type: TaskType.file,
-            policy: this.policy as StoragePolicy,
+            policy: policy,
             dst: getDirectoryUploadDst(dst, file),
             file: file,
             blob: file,
             size: file.size,
-            overwrite: this.overwrite,
+            overwrite: overwrite,
             name: getName ? getName(file) : file.name,
             chunkProgress: [],
             resumed: false,
@@ -282,7 +292,7 @@ export default class UploadManager {
   };
 
   private onFileDroppedIn = async (e: DragEvent) => {
-    if (!this.currentPath) {
+    if (!this.currentPath || !this.policy) {
       return;
     }
     const containFile = e.dataTransfer && e.dataTransfer.types.includes("Files");
@@ -291,9 +301,14 @@ export default class UploadManager {
       if (!shouldAccept) {
         return;
       }
+      // Capture the destination, policy, and overwrite mode when the drop is
+      // accepted: navigation while enumerating folders must not move the batch.
+      const dst = this.currentPath;
+      const policy = this.policy;
+      const overwrite = this.overwrite;
       const items = await getAllFileEntries(e.dataTransfer!.items);
       const uploaders = await new Promise<Base[]>((resolve, reject) =>
-        this.addFiles(items, this.currentPath as string, resolve, reject),
+        this.addFiles(items, dst, resolve, reject, undefined, policy, overwrite),
       );
       this.o.onProactiveFileAdded?.(uploaders);
     }
