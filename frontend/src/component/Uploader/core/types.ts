@@ -19,6 +19,8 @@ export interface Task {
   chunkProgress: ChunkProgress[];
   resumed: boolean;
   overwrite?: boolean;
+  /** Content fingerprint binding resumable chunks to this exact file. */
+  fileHash?: string;
 }
 
 type _Nullable<T> = T | null;

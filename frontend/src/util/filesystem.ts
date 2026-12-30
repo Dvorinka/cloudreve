@@ -1,3 +1,41 @@
+const isNotFoundError = (error: unknown): boolean =>
+  typeof error === "object" &&
+  error !== null &&
+  ((error as { name?: string }).name === "NotFoundError" || (error as { code?: number }).code === 8);
+
+export interface FileSystemFileSnapshot {
+  size: number;
+  lastModified: number;
+}
+
+export const getFileSystemFileInfo = async (
+  handle: FileSystemDirectoryHandle,
+  path: string,
+): Promise<FileSystemFileSnapshot | null> => {
+  const paths = path.split("/");
+  const fileName = paths.pop();
+  if (!fileName) return null;
+
+  let dir = handle;
+  for (const part of paths) {
+    if (!part) continue;
+    try {
+      dir = await dir.getDirectoryHandle(part, { create: false });
+    } catch (e) {
+      if (isNotFoundError(e)) return null;
+      throw e;
+    }
+  }
+  try {
+    const fileHandle = await dir.getFileHandle(fileName, { create: false });
+    const file = await fileHandle.getFile();
+    return { size: file.size, lastModified: file.lastModified };
+  } catch (e) {
+    if (isNotFoundError(e)) return null;
+    throw e;
+  }
+};
+
 // get the paths of files (no directories) in the directory
 // parent: "" or "/"
 export const getFileSystemDirectoryPaths = async (
@@ -8,7 +46,14 @@ export const getFileSystemDirectoryPaths = async (
 
   for await (const [path, fileSystemHandle] of handle.entries()) {
     if (fileSystemHandle instanceof window.FileSystemFileHandle) {
-      paths.set(`${parent}${path}`, "1");
+      let snapshot = "1";
+      try {
+        const file = await fileSystemHandle.getFile();
+        snapshot = `${file.size}:${file.lastModified}`;
+      } catch {
+        // keep existence marker when metadata is unavailable
+      }
+      paths.set(`${parent}${path}`, snapshot);
     } else {
       (await getFileSystemDirectoryPaths(fileSystemHandle, `${parent}${path}/`)).forEach((value, key) => {
         paths.set(key, value);
@@ -62,24 +107,63 @@ export const streamFileToFileSystemDirectory = async (
   path: string,
   onProgress: (bytesWritten: number) => void,
   create = true,
-) => {
+  expectedSize?: number,
+  beforeCommit?: (context: {
+    createdByUs: boolean;
+    initialSize: number | undefined;
+    initialLastModified: number | undefined;
+  }) => Promise<boolean>,
+): Promise<{ bytesWritten: number; skipped: boolean }> => {
   const paths = path.split("/");
   const fileName = paths.pop();
-  if (!fileName) return;
+  if (!fileName) return { bytesWritten: 0, skipped: true };
 
   const dir = await createFileSystemDirectory(handle, paths);
-  const file = await dir.getFileHandle(fileName, { create });
+  let createdByUs = false;
+  let file: FileSystemFileHandle;
+  try {
+    file = await dir.getFileHandle(fileName, { create: false });
+  } catch (e) {
+    if (!isNotFoundError(e) || !create) throw e;
+    file = await dir.getFileHandle(fileName, { create: true });
+    createdByUs = true;
+  }
+  let initialSize: number | undefined;
+  let initialLastModified: number | undefined;
+  if (createdByUs) {
+    try {
+      const initial = await file.getFile();
+      initialSize = initial.size;
+      initialLastModified = initial.lastModified;
+    } catch {
+      // best effort
+    }
+  }
   const writable = await file.createWritable();
+  let bytesWritten = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       await writable.write(value as unknown as FileSystemWriteChunkType);
+      bytesWritten += value.byteLength;
       onProgress(value.byteLength);
     }
+    if (expectedSize !== undefined && bytesWritten !== expectedSize) {
+      throw new Error(`Downloaded ${bytesWritten} bytes, expected ${expectedSize}`);
+    }
+    if (beforeCommit && !(await beforeCommit({ createdByUs, initialSize, initialLastModified }))) {
+      await writable.abort();
+      return { bytesWritten, skipped: true };
+    }
     await writable.close();
+    return { bytesWritten, skipped: false };
   } catch (e) {
-    await writable.abort();
+    try {
+      await writable.abort();
+    } catch {
+      // ignore abort failure while propagating the original error
+    }
     throw e;
   }
 };

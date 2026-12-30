@@ -17,6 +17,7 @@ import Boolset from "../../util/boolset.ts";
 import { formatLocalTime } from "../../util/datetime.ts";
 import {
   getFileSystemDirectoryPaths,
+  getFileSystemFileInfo,
   streamFileToFileSystemDirectory,
   verifyFileSystemRWPermission,
 } from "../../util/filesystem.ts";
@@ -25,11 +26,15 @@ import { closeContextMenu } from "../fileManagerSlice.ts";
 import { DialogSelectOption, setBatchDownloadLog, setBatchDownloadProgress } from "../globalStateSlice.ts";
 import { AppThunk } from "../store.ts";
 import { promiseId, selectOption } from "./dialog.ts";
-import { longRunningTaskWithSnackbar, refreshSingleFileSymbolicLinks, walk, walkAll } from "./file.ts";
+import { longRunningTaskWithSnackbar, refreshSingleFileSymbolicLinks, walk } from "./file.ts";
 
 interface ZipWriter {
   close: () => void;
-  enqueue: (item: { name?: string; stream: () => ReadableStream<Uint8Array> | null }) => void;
+  enqueue: (item: {
+    name?: string;
+    stream: () => ReadableStream<Uint8Array> | null;
+    size?: number;
+  }) => void;
 }
 
 declare global {
@@ -292,16 +297,25 @@ export function browserBatchDownload(files: FileResponse[]): AppThunk {
     };
 
     try {
-      await dispatch(startBrowserBatchDownloadTo(handle, downloadId, files));
+      const failed = await dispatch(startBrowserBatchDownloadTo(handle, downloadId, files));
       dispatch(setBatchDownloadProgress({ id: downloadId, progress: { isDownloading: false } }));
       closeSnackbar(snackbarId);
       if (!cancelled) {
-        enqueueSnackbar({
-          message: i18next.t("fileManager.downloadComplete"),
-          variant: "success",
-          autoHideDuration: 5000,
-          action: BatchDownloadCompleteAction(downloadId),
-        });
+        if (failed > 0) {
+          enqueueSnackbar({
+            message: i18next.t("fileManager.directoryDownloadFinishedWithError", { failed }),
+            variant: "warning",
+            autoHideDuration: 8000,
+            action: BatchDownloadCompleteAction(downloadId),
+          });
+        } else {
+          enqueueSnackbar({
+            message: i18next.t("fileManager.downloadComplete"),
+            variant: "success",
+            autoHideDuration: 5000,
+            action: BatchDownloadCompleteAction(downloadId),
+          });
+        }
       } else {
         enqueueSnackbar({
           message: i18next.t("modals.directoryDownloadCancelled"),
@@ -319,12 +333,23 @@ export function browserBatchDownload(files: FileResponse[]): AppThunk {
   };
 }
 
+function isUsableDownloadUrl(raw: string | undefined): raw is string {
+  if (!raw || !raw.trim()) return false;
+  try {
+    const base = typeof window !== "undefined" && window.location ? window.location.href : "https://localhost/";
+    const parsed = new URL(raw, base);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "blob:";
+  } catch {
+    return false;
+  }
+}
+
 function startBrowserBatchDownloadTo(
   handle: FileSystemDirectoryHandle,
   downloadId: string,
   files: FileResponse[],
-): AppThunk<Promise<void>> {
-  return async (dispatch, _getState): Promise<void> => {
+): AppThunk<Promise<number>> {
+  return async (dispatch, _getState): Promise<number> => {
     let log = "";
     let failed = 0;
     let skipAll = false;
@@ -386,180 +411,257 @@ function startBrowserBatchDownloadTo(
       }
     };
 
-    // Count total files and total expected bytes by walking the tree
+    // Build one consistent manifest for counting and writing. A failed child
+    // listing marks the batch incomplete instead of silently dropping entries.
+    const manifest: { file: FileResponse; relativePath: string }[] = [];
     await dispatch(
-      walk(files, async (children) => {
-        const childFiles = children.filter((f) => f.type == FileType.file);
-        totalFiles += childFiles.length;
-        totalExpectedBytes += childFiles.reduce((sum, f) => sum + (f.size || 0), 0);
-      }),
+      walk(
+        files,
+        async (children, relativePath) => {
+          for (const child of children) {
+            if (child.type == FileType.file) {
+              manifest.push({ file: child, relativePath });
+            }
+          }
+        },
+        [],
+        "",
+        async (error, path) => {
+          failed++;
+          appendLog(
+            i18next.t("modals.directoryDownloadError", {
+              msg: `${path}: ${error instanceof Error ? error.message : String(error)}`,
+            }),
+          );
+        },
+      ),
     );
 
+    totalFiles = manifest.length;
+    totalExpectedBytes = manifest.reduce((sum, entry) => sum + (entry.file.size || 0), 0);
     updateProgress(true);
 
     // get the files in the directory to compare with queue files
     const fsPaths = await getFileSystemDirectoryPaths(handle, "");
 
-    await dispatch(
-      walk(files, async (children, relativePath) => {
-        const childFiles = children.filter((f) => f.type == FileType.file);
-        try {
-          const entityUrls = await dispatch(
-            getFileEntityUrl({
-              uris: childFiles.map((f) => getFileLinkedUri(f)),
-              download: true,
-              skip_error: true,
-            }),
-          );
+    const resolveDestinationConflict = async (
+      name: string,
+      createdByUs: boolean,
+      initialSize: number | undefined,
+      initialLastModified: number | undefined,
+    ): Promise<"write" | "skip"> => {
+      const actual = await getFileSystemFileInfo(handle, name);
+      if (!actual) return "write";
+      if (
+        createdByUs &&
+        actual.size === 0 &&
+        initialSize === 0 &&
+        (initialLastModified === undefined || actual.lastModified === initialLastModified)
+      ) {
+        // The target we created for this download is still untouched.
+        return "write";
+      }
+      const actualSnapshot = `${actual.size}:${actual.lastModified}`;
+      const scanned = fsPaths.get(name);
+      if (scanned === undefined || scanned !== actualSnapshot) {
+        appendLog(
+          i18next.t("modals.directoryDownloadErrorNotification", {
+            name,
+            msg: "local file appeared or changed after the initial scan",
+          }),
+        );
+      }
+      if (skipAll) {
+        appendLog(i18next.t("modals.directoryDownloadSkipNotifiction", { name }));
+        return "skip";
+      }
+      if (overwriteAll) {
+        appendLog(i18next.t("modals.directoryDownloadReplaceNotifiction", { name }));
+        return "write";
+      }
 
-          for (let i = 0; i < entityUrls.urls.length; i++) {
-            if (!entityUrls.urls[i]) {
-              appendLog(
-                i18next.t("modals.directoryDownloadErrorNotification", {
-                  name: childFiles[i].name,
-                  msg: "failed to get download url",
-                }),
-              );
-              failed++;
-              filesCompleted++;
-              updateProgress(true);
-              continue;
-            }
-            const name = (relativePath == "" ? "" : relativePath + "/") + childFiles[i].name;
-            if (fsPaths.has(name)) {
-              if (skipAll) {
-                appendLog(
-                  i18next.t("modals.directoryDownloadSkipNotifiction", {
-                    name,
-                  }),
-                );
-                filesCompleted++;
-                updateProgress(true);
-                continue;
-              }
+      let overwriteOption = DownloadOverwriteOption.Skip;
+      try {
+        overwriteOption = (await dispatch(
+          selectOption(getDownloadOverwriteOption(name), "fileManager.selectDirectoryDuplicationMethod"),
+        )) as DownloadOverwriteOption;
+      } catch {
+        overwriteOption = DownloadOverwriteOption.Skip;
+      }
 
-              if (overwriteAll) {
-                appendLog(
-                  i18next.t("modals.directoryDownloadReplaceNotifiction", {
-                    name,
-                  }),
-                );
-              } else {
-                // No overwrite options, ask for one
-                let overwriteOption = DownloadOverwriteOption.Skip;
-                try {
-                  overwriteOption = (await dispatch(
-                    selectOption(getDownloadOverwriteOption(name), "fileManager.selectDirectoryDuplicationMethod"),
-                  )) as DownloadOverwriteOption;
-                } catch {
-                  // User cancel, use skip option
-                  overwriteOption = DownloadOverwriteOption.Skip;
-                }
+      switch (overwriteOption) {
+        case DownloadOverwriteOption.Skip:
+          appendLog(i18next.t("modals.directoryDownloadSkipNotifiction", { name }));
+          return "skip";
+        case DownloadOverwriteOption.SkipAll:
+          skipAll = true;
+          appendLog(i18next.t("modals.directoryDownloadSkipNotifiction", { name }));
+          return "skip";
+        case DownloadOverwriteOption.OverwriteAll:
+          overwriteAll = true;
+          appendLog(i18next.t("modals.directoryDownloadReplaceNotifiction", { name }));
+          return "write";
+        default:
+          appendLog(i18next.t("modals.directoryDownloadReplaceNotifiction", { name }));
+          return "write";
+      }
+    };
 
-                if (overwriteOption == DownloadOverwriteOption.Skip) {
-                  appendLog(
-                    i18next.t("modals.directoryDownloadSkipNotifiction", {
-                      name,
-                    }),
-                  );
-                  filesCompleted++;
-                  updateProgress(true);
-                  continue;
-                } else if (overwriteOption == DownloadOverwriteOption.SkipAll) {
-                  appendLog(
-                    i18next.t("modals.directoryDownloadSkipNotifiction", {
-                      name,
-                    }),
-                  );
-                  skipAll = true;
-                  filesCompleted++;
-                  updateProgress(true);
-                  continue;
-                } else if (overwriteOption == DownloadOverwriteOption.OverwriteAll) {
-                  appendLog(
-                    i18next.t("modals.directoryDownloadReplaceNotifiction", {
-                      name,
-                    }),
-                  );
-                  overwriteAll = true;
-                } else {
-                  appendLog(
-                    i18next.t("modals.directoryDownloadReplaceNotifiction", {
-                      name,
-                    }),
-                  );
-                }
-              }
-            }
+    const groups = new Map<string, FileResponse[]>();
+    for (const entry of manifest) {
+      const list = groups.get(entry.relativePath) ?? [];
+      list.push(entry.file);
+      groups.set(entry.relativePath, list);
+    }
 
-            appendLog(i18next.t("modals.directoryDownloadStarted", { name }));
-            currentFile = name;
+    for (const [relativePath, childFiles] of groups) {
+      try {
+        const entityUrls = await dispatch(
+          getFileEntityUrl({
+            uris: childFiles.map((f) => getFileLinkedUri(f)),
+            download: true,
+            skip_error: true,
+          }),
+        );
 
+        for (let i = 0; i < childFiles.length; i++) {
+          const name = (relativePath == "" ? "" : relativePath + "/") + childFiles[i].name;
+          const url = entityUrls.urls[i]?.url;
+          if (!isUsableDownloadUrl(url)) {
+            appendLog(
+              i18next.t("modals.directoryDownloadErrorNotification", {
+                name: childFiles[i].name,
+                msg: "failed to get download url",
+              }),
+            );
+            failed++;
+            filesCompleted++;
             updateProgress(true);
-            try {
-              const res = await fetch(entityUrls.urls[i].url, {
-                signal: cancelSignals[downloadId].signal,
-              });
+            continue;
+          }
 
-              // Stream the response directly to disk to avoid buffering
-              // the entire file in memory
-              const reader = res.body?.getReader();
-              if (!reader) {
-                throw new Error("Response body is not readable");
-              }
+          appendLog(i18next.t("modals.directoryDownloadStarted", { name }));
+          currentFile = name;
+          updateProgress(true);
+          try {
+            const res = await fetch(url, {
+              signal: cancelSignals[downloadId].signal,
+            });
+            if (!res.ok) {
+              throw new Error(`HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""}`);
+            }
 
-              await streamFileToFileSystemDirectory(handle, reader, name, (bytes) => {
+            // Stream the response directly to disk to avoid buffering
+            // the entire file in memory. The length and destination conflict
+            // are checked before committing, so a failed write preserves the
+            // previous local file.
+            const reader = res.body?.getReader();
+            if (!reader) {
+              throw new Error("Response body is not readable");
+            }
+
+            const expectedSize = typeof childFiles[i].size === "number" ? childFiles[i].size : undefined;
+            const result = await streamFileToFileSystemDirectory(
+              handle,
+              reader,
+              name,
+              (bytes) => {
                 totalBytes += bytes;
                 updateProgress();
-              });
-              filesCompleted++;
-              updateProgress(true);
-              appendLog(i18next.t("modals.directoryDownloadFinished", { name }));
-            } catch (e) {
-              // User cancel download
-              if (e instanceof Error && e.name == "AbortError") {
-                appendLog(i18next.t("modals.directoryDownloadCancelled"));
-                throw e;
+              },
+              true,
+              expectedSize,
+              async ({ createdByUs, initialSize, initialLastModified }) =>
+                (await resolveDestinationConflict(name, createdByUs, initialSize, initialLastModified)) === "write",
+            );
+            if (result.skipped) {
+              totalBytes -= result.bytesWritten;
+            } else {
+              const info = await getFileSystemFileInfo(handle, name);
+              if (info) {
+                fsPaths.set(name, `${info.size}:${info.lastModified}`);
               }
-              failed++;
-              filesCompleted++;
-              updateProgress(true);
-              appendLog(
-                i18next.t("modals.directoryDownloadErrorNotification", {
-                  name: name,
-                  msg: (e as Error).message,
-                }),
-              );
             }
+            filesCompleted++;
+            updateProgress(true);
+            if (!result.skipped) {
+              appendLog(i18next.t("modals.directoryDownloadFinished", { name }));
+            }
+          } catch (e) {
+            // User cancel download
+            if (e instanceof Error && e.name == "AbortError") {
+              appendLog(i18next.t("modals.directoryDownloadCancelled"));
+              throw e;
+            }
+            failed++;
+            filesCompleted++;
+            updateProgress(true);
+            appendLog(
+              i18next.t("modals.directoryDownloadErrorNotification", {
+                name: name,
+                msg: (e as Error).message,
+              }),
+            );
           }
-        } catch (e) {
-          if (e instanceof Error && e.name == "AbortError") {
-            throw e;
-          }
-          failed += childFiles.length;
-          filesCompleted += childFiles.length;
-          updateProgress(true);
-          appendLog(
-            i18next.t("modals.directoryDownloadError", {
-              msg: (e as Error).message,
-            }),
-          );
         }
-      }),
-    );
+      } catch (e) {
+        if (e instanceof Error && e.name == "AbortError") {
+          throw e;
+        }
+        failed += childFiles.length;
+        filesCompleted += childFiles.length;
+        updateProgress(true);
+        appendLog(
+          i18next.t("modals.directoryDownloadError", {
+            msg: (e as Error).message,
+          }),
+        );
+      }
+    }
 
     if (failed === 0) {
       appendLog(i18next.t("fileManager.directoryDownloadFinished"));
     } else {
       appendLog(i18next.t("fileManager.directoryDownloadFinishedWithError", { failed }));
     }
+    return failed;
   };
 }
 
 export function streamSaverDownload(files: FileResponse[]): AppThunk {
   return async (dispatch, getState) => {
+    let failed = 0;
+    const failedNames: string[] = [];
+    const collected: (FileResponse & { relativePath: string })[] = [];
     const allFiles = (
-      await longRunningTaskWithSnackbar(dispatch(walkAll(files)), "application:fileManager.preparingBathDownload")
+      await longRunningTaskWithSnackbar(
+        (async () => {
+          await dispatch(
+            walk(
+              files,
+              async (children, relativePath) => {
+                for (const file of children) {
+                  if (file.type == FileType.file) {
+                    collected.push({
+                      ...file,
+                      relativePath: (relativePath == "" ? "" : relativePath + "/") + file.name,
+                    });
+                  }
+                }
+              },
+              [],
+              "",
+              (error, path) => {
+                failed++;
+                failedNames.push(path);
+                console.warn("Failed to list folder for archive", path, error);
+              },
+            ),
+          );
+          return collected;
+        })(),
+        "application:fileManager.preparingBathDownload",
+      )
     ).filter((f) => f.type == FileType.file);
 
     const fileStream = streamSaver.createWriteStream(formatLocalTime(dayjs()) + ".zip");
@@ -572,39 +674,79 @@ export function streamSaverDownload(files: FileResponse[]): AppThunk {
     } = getState();
     const maxBatch = Math.min(10, max_batch_size ?? 1);
     let current = 0;
+    let notified = false;
+    const notifyIncomplete = (count: number) => {
+      if (notified) return;
+      notified = true;
+      enqueueSnackbar({
+        message: i18next.t("fileManager.directoryDownloadFinishedWithError", { failed: count }),
+        variant: "warning",
+        autoHideDuration: 8000,
+      });
+    };
 
     const readableZipStream = new window.ZIP({
       start(_ctrl) {
         // ctrl.close()
       },
       async pull(ctrl) {
-        const batch = allFiles.slice(current, current + maxBatch);
-        current += batch.length;
-        if (batch.length == 0) {
-          ctrl.close();
-          return;
-        }
+        while (true) {
+          const batch = allFiles.slice(current, current + maxBatch);
+          current += batch.length;
+          if (batch.length == 0) {
+            ctrl.close();
+            if (failed > 0) {
+              console.warn("Archive incomplete; failed entries:", failedNames);
+              notifyIncomplete(failed);
+            }
+            return;
+          }
 
-        try {
-          const entityUrls = await dispatch(
-            getFileEntityUrl({
-              uris: batch.map((f) => getFileLinkedUri(f)),
-              skip_error: true,
-              download: true,
-            }),
-          );
+          let entityUrls;
+          try {
+            entityUrls = await dispatch(
+              getFileEntityUrl({
+                uris: batch.map((f) => getFileLinkedUri(f)),
+                skip_error: true,
+                download: true,
+              }),
+            );
+          } catch (e) {
+            failed += batch.length;
+            failedNames.push(...batch.map((f) => f.relativePath));
+            console.warn("Failed to get entity urls for archive batch", e);
+            continue;
+          }
 
-          for (let i = 0; i < entityUrls.urls.length; i++) {
-            const url = entityUrls.urls[i];
-            if (!url) {
+          let enqueued = 0;
+          for (let i = 0; i < batch.length; i++) {
+            const url = entityUrls.urls[i]?.url;
+            if (!isUsableDownloadUrl(url)) {
+              failed++;
+              failedNames.push(batch[i].relativePath);
+              console.warn("Missing download URL for archive entry", batch[i].relativePath);
               continue;
             }
-            const res = await fetch(url.url);
-            const stream = () => res.body;
-            ctrl.enqueue({ name: batch[i].relativePath, stream });
+            try {
+              const res = await fetch(url);
+              if (!res.ok) {
+                throw new Error(`HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""}`);
+              }
+              const body = res.body;
+              if (!body) {
+                throw new Error("Response body is not readable");
+              }
+              ctrl.enqueue({ name: batch[i].relativePath, stream: () => body, size: batch[i].size });
+              enqueued++;
+            } catch (e) {
+              failed++;
+              failedNames.push(batch[i].relativePath);
+              console.warn("Failed to fetch archive entry", batch[i].relativePath, e);
+            }
           }
-        } catch (e) {
-          console.warn("Failed to get entity urls", e);
+          if (enqueued > 0) {
+            return;
+          }
         }
       },
     });
@@ -614,6 +756,9 @@ export function streamSaverDownload(files: FileResponse[]): AppThunk {
         await longRunningTaskWithSnackbar(readableZipStream.pipeTo(fileStream), "fileManager.batchDownloadStarted");
       } catch (e) {
         console.log(e);
+        failed = Math.max(failed + 1, 1);
+        console.warn("Failed to create archive; failed entries:", failedNames);
+        notifyIncomplete(failed);
       }
     }
   };
@@ -643,6 +788,9 @@ export function downloadSingleFile(file: FileResponse, preferredEntity?: string)
       // remove streamSaverParam from query
       const fileStream = streamSaver.createWriteStream(streamSaverName);
       const res = await fetch(downloadUrl);
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""}`);
+      }
       const readableStream = res.body;
       if (!readableStream) {
         return;

@@ -42,7 +42,17 @@ const getDataHelper = (byteLength) => {
 
 const pump = (zipObj) =>
   zipObj.reader.read().then((chunk) => {
-    if (chunk.done) return zipObj.writeFooter();
+    if (chunk.done) {
+      if (
+        zipObj.expectedSize !== undefined &&
+        zipObj.uncompressedLength !== zipObj.expectedSize
+      ) {
+        throw new Error(
+          `archive entry "${zipObj.name}" size mismatch: got ${zipObj.uncompressedLength}, expected ${zipObj.expectedSize}`,
+        );
+      }
+      return zipObj.writeFooter();
+    }
     const outputData = chunk.value;
     zipObj.crc.append(outputData);
     zipObj.uncompressedLength += outputData.length;
@@ -91,8 +101,10 @@ function createWriter(underlyingSource) {
         level: 0,
         ctrl,
         directory: !!fileLike.directory,
+        name,
         nameBuf,
         comment: encoder.encode(fileLike.comment || ""),
+        expectedSize: fileLike.size,
         compressedLength: 0,
         uncompressedLength: 0,
         writeHeader() {
