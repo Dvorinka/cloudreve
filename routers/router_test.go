@@ -17,6 +17,7 @@ import (
 	"github.com/cloudreve/Cloudreve/v4/pkg/auth"
 	"github.com/cloudreve/Cloudreve/v4/pkg/cache"
 	"github.com/cloudreve/Cloudreve/v4/pkg/conf"
+	"github.com/cloudreve/Cloudreve/v4/pkg/filemanager/fs/dbfs"
 	"github.com/cloudreve/Cloudreve/v4/pkg/hashid"
 	"github.com/cloudreve/Cloudreve/v4/pkg/logging"
 	"github.com/cloudreve/Cloudreve/v4/pkg/serializer"
@@ -217,4 +218,50 @@ func TestDirectLinkRoutesRequireWriteScope(t *testing.T) {
 			})
 		}
 	}
+}
+
+type vaultLockDep struct {
+	*directLinkScopeDep
+	kv cache.Driver
+}
+
+func (d *vaultLockDep) KV() cache.Driver { return d.kv }
+func (d *vaultLockDep) ForkWithLogger(ctx context.Context, _ logging.Logger) context.Context {
+	return context.WithValue(ctx, dependency.DepCtx{}, d)
+}
+
+// TestVaultLockAcceptsEmptyBody guards the lock route against requiring a
+// password: the web client sends DELETE without a body.
+func TestVaultLockAcceptsEmptyBody(t *testing.T) {
+	oldMode := gin.Mode()
+	oldStore := middleware.Store
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(func() {
+		gin.SetMode(oldMode)
+		middleware.Store = oldStore
+	})
+
+	encoder, err := hashid.New("vault-lock-test")
+	require.NoError(t, err)
+	kv := cache.NewMemoStore("", logging.NewConsoleLogger(logging.LevelError))
+	router := initMasterRouter(&vaultLockDep{
+		directLinkScopeDep: &directLinkScopeDep{tokenAuth: &directLinkScopeTokenAuth{}, encoder: encoder},
+		kv:                 kv,
+	})
+
+	// directLinkScopeUsers always resolves the caller to user 1.
+	key := dbfs.VaultUnlockCachePrefix + "1"
+	require.NoError(t, kv.Set(key, 1, dbfs.VaultUnlockTTL))
+
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodDelete, "/api/v4/user/vault/unlock", nil))
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var response struct {
+		Code int `json:"code"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+	require.Zero(t, response.Code, recorder.Body.String())
+	_, unlocked := kv.Get(key)
+	require.False(t, unlocked, "vault session must be closed")
 }
