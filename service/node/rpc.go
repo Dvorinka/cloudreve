@@ -94,8 +94,7 @@ func StatelessOnUploadFailed(s *fs.StatelessOnUploadFailedService, c *gin.Contex
 
 	util.WithValue(c, inventory.UserCtx{}, user)
 	fm := manager.NewFileManager(dep, user)
-	fm.OnUploadFailed(c, s.UploadSession)
-	return nil
+	return fm.OnUploadFailed(c, s.UploadSession)
 }
 
 type StatelessCreateFileParamCtx struct{}

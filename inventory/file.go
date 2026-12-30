@@ -1283,32 +1283,44 @@ func (f *fileClient) IsStoragePolicyUsedByEntities(ctx context.Context, policyID
 	return false, nil
 }
 
-func (f *fileClient) RemoveStaleEntities(ctx context.Context, file *ent.File) (StorageDiff, error) {
-	entities, err := file.Edges.EntitiesOrErr()
+func (f *fileClient) RemoveStaleEntities(ctx context.Context, target *ent.File) (StorageDiff, error) {
+	// Query the current rows inside the caller's transaction instead of
+	// trusting a possibly pre-lock entity edge snapshot. An upload that
+	// committed while the caller waited for the lock has cleared its
+	// upload_session_id and may be the new primary entity.
+	stalePred := []predicate.Entity{
+		entity.HasFileWith(file.ID(target.ID)),
+		entity.ReferenceCountEQ(1),
+		entity.UploadSessionIDNotNil(),
+		entity.IDNEQ(target.PrimaryEntity),
+	}
+	entities, err := f.client.Entity.Query().Where(stalePred...).All(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get stale entities: %v", err)
 	}
 
 	sizeReduced := int64(0)
-	ids := lo.FilterMap(entities, func(e *ent.Entity, index int) (int, bool) {
-		if e.ReferenceCount == 1 && e.UploadSessionID != nil {
-			sizeReduced += e.Size
-			return e.ID, true
-		}
-
-		return 0, false
-	})
+	ids := make([]int, 0, len(entities))
+	for _, e := range entities {
+		sizeReduced += e.Size
+		ids = append(ids, e.ID)
+	}
 
 	if len(ids) > 0 {
-		if err = f.client.Entity.Update().
-			Where(entity.IDIn(ids...)).
-			RemoveFile(file).
-			AddReferenceCount(-1).Exec(ctx); err != nil {
+		guard := append([]predicate.Entity{entity.IDIn(ids...)}, stalePred...)
+		affected, err := f.client.Entity.Update().
+			Where(guard...).
+			RemoveFile(target).
+			AddReferenceCount(-1).Save(ctx)
+		if err != nil {
 			return nil, fmt.Errorf("failed to remove stale entities: %v", err)
+		}
+		if affected != len(ids) {
+			return nil, fmt.Errorf("failed to remove stale entities: %d of %d rows still matched after pre-lock snapshot", affected, len(ids))
 		}
 	}
 
-	return map[int]int64{file.OwnerID: sizeReduced * -1}, nil
+	return map[int]int64{target.OwnerID: sizeReduced * -1}, nil
 }
 
 func (f *fileClient) CreateEntity(ctx context.Context, file *ent.File, args *EntityParameters) (*ent.Entity, StorageDiff, error) {

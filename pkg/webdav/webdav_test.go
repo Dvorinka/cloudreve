@@ -14,34 +14,78 @@ import (
 
 type copyMoveOperationsStub struct {
 	calls         []string
-	deleteErr     error
+	files         map[string]string
 	moveErr       error
-	renameErr     error
+	deleteErr     error
+	failRename    func(from, to string) error
 	moveIsCopy    bool
-	translateURI  *fs.URI
-	translateErr  error
 	translateHits int
 }
 
-func (s *copyMoveOperationsStub) Delete(context.Context, []*fs.URI, ...fs.Option) error {
-	s.calls = append(s.calls, "delete")
-	return s.deleteErr
+func newCopyMoveStub(files map[string]string) *copyMoveOperationsStub {
+	return &copyMoveOperationsStub{files: files}
 }
 
-func (s *copyMoveOperationsStub) MoveOrCopy(_ context.Context, _ []*fs.URI, _ *fs.URI, isCopy bool) error {
+func (s *copyMoveOperationsStub) Delete(_ context.Context, paths []*fs.URI, _ ...fs.Option) error {
+	s.calls = append(s.calls, "delete")
+	if s.deleteErr != nil {
+		return s.deleteErr
+	}
+	for _, path := range paths {
+		delete(s.files, path.String())
+	}
+	return nil
+}
+
+func (s *copyMoveOperationsStub) MoveOrCopy(_ context.Context, src []*fs.URI, dst *fs.URI, isCopy bool) error {
 	s.calls = append(s.calls, "move")
 	s.moveIsCopy = isCopy
-	return s.moveErr
+	if s.moveErr != nil {
+		return s.moveErr
+	}
+	for _, source := range src {
+		data, ok := s.files[source.String()]
+		if !ok {
+			return &ent.NotFoundError{}
+		}
+		target := dst.Join(source.Name())
+		if _, exists := s.files[target.String()]; exists {
+			return fs.ErrFileExisted
+		}
+		s.files[target.String()] = data
+		if !isCopy {
+			delete(s.files, source.String())
+		}
+	}
+	return nil
 }
 
-func (s *copyMoveOperationsStub) Rename(context.Context, *fs.URI, string) (fs.File, error) {
+func (s *copyMoveOperationsStub) Rename(_ context.Context, path *fs.URI, newName string) (fs.File, error) {
 	s.calls = append(s.calls, "rename")
-	return nil, s.renameErr
+	data, ok := s.files[path.String()]
+	if !ok {
+		return nil, &ent.NotFoundError{}
+	}
+	target := path.DirUri().Join(newName)
+	if s.failRename != nil {
+		if err := s.failRename(path.String(), target.String()); err != nil {
+			return nil, err
+		}
+	}
+	if _, exists := s.files[target.String()]; exists {
+		return nil, fs.ErrFileExisted
+	}
+	delete(s.files, path.String())
+	s.files[target.String()] = data
+	return nil, nil
 }
 
-func (s *copyMoveOperationsStub) SharedAddressTranslation(context.Context, *fs.URI, ...fs.Option) (fs.File, *fs.URI, error) {
+func (s *copyMoveOperationsStub) SharedAddressTranslation(_ context.Context, path *fs.URI, _ ...fs.Option) (fs.File, *fs.URI, error) {
 	s.translateHits++
-	return nil, s.translateURI, s.translateErr
+	if _, ok := s.files[path.String()]; ok {
+		return nil, path, nil
+	}
+	return nil, nil, &ent.NotFoundError{}
 }
 
 func TestParseOverwrite(t *testing.T) {
@@ -70,12 +114,15 @@ func TestParseOverwrite(t *testing.T) {
 }
 
 func TestPerformCopyMove(t *testing.T) {
-	src := mustWebDAVTestURI(t, "cloudreve://my/source.temp")
-	dst := mustWebDAVTestURI(t, "cloudreve://my/source.txt")
+	src := mustWebDAVTestURI(t, "cloudreve://my/a/input.txt")
+	dst := mustWebDAVTestURI(t, "cloudreve://my/b/result.txt")
 	dstFolder := dst.DirUri()
 
 	t.Run("overwrite disabled", func(t *testing.T) {
-		operations := &copyMoveOperationsStub{translateErr: &ent.NotFoundError{}}
+		operations := newCopyMoveStub(map[string]string{
+			src.String(): "source",
+			dst.String(): "old",
+		})
 		status, err := performCopyMove(context.Background(), operations, src, dst, dstFolder, false, false, true, "u1")
 		if status != http.StatusPreconditionFailed || !errors.Is(err, errDestinationExists) {
 			t.Fatalf("unexpected result: status=%d err=%v", status, err)
@@ -85,66 +132,109 @@ func TestPerformCopyMove(t *testing.T) {
 		}
 	})
 
-	t.Run("overwrite existing move", func(t *testing.T) {
-		operations := &copyMoveOperationsStub{translateErr: &ent.NotFoundError{}}
+	t.Run("overwrite move preserves unrelated intermediate name", func(t *testing.T) {
+		operations := newCopyMoveStub(map[string]string{
+			src.String():                 "source",
+			dst.String():                 "old",
+			"cloudreve://my/b/input.txt": "unrelated",
+		})
 		status, err := performCopyMove(context.Background(), operations, src, dst, dstFolder, false, true, true, "u1")
 		if err != nil || status != http.StatusNoContent {
 			t.Fatalf("unexpected result: status=%d err=%v", status, err)
 		}
-		if got := operations.calls; len(got) != 3 || got[0] != "delete" || got[1] != "move" || got[2] != "rename" {
-			t.Fatalf("unexpected operation order: %v", got)
+		if operations.files[dst.String()] != "source" {
+			t.Fatalf("destination not replaced: %v", operations.files)
+		}
+		if operations.files["cloudreve://my/b/input.txt"] != "unrelated" {
+			t.Fatalf("unrelated intermediate was disturbed: %v", operations.files)
+		}
+		if _, ok := operations.files[src.String()]; ok {
+			t.Fatalf("source still present after move: %v", operations.files)
+		}
+		if len(operations.files) != 2 {
+			t.Fatalf("unexpected leftover temporary files: %v", operations.files)
 		}
 		if operations.moveIsCopy {
 			t.Fatal("move was executed as copy")
 		}
 	})
 
-	t.Run("new copy", func(t *testing.T) {
-		operations := &copyMoveOperationsStub{translateErr: &ent.NotFoundError{}}
+	t.Run("new copy keeps source", func(t *testing.T) {
+		operations := newCopyMoveStub(map[string]string{src.String(): "source"})
 		status, err := performCopyMove(context.Background(), operations, src, dst, dstFolder, true, true, false, "u1")
 		if err != nil || status != http.StatusCreated {
 			t.Fatalf("unexpected result: status=%d err=%v", status, err)
 		}
-		if got := operations.calls; len(got) != 2 || got[0] != "move" || got[1] != "rename" {
-			t.Fatalf("unexpected operation order: %v", got)
+		if operations.files[dst.String()] != "source" || operations.files[src.String()] != "source" {
+			t.Fatalf("copy or source missing: %v", operations.files)
 		}
 		if !operations.moveIsCopy {
 			t.Fatal("copy was executed as move")
 		}
 	})
 
-	t.Run("intermediate src name occupied", func(t *testing.T) {
-		// dstFolder already holds a different file named src.Name(): the
-		// intermediate dstFolder/srcName state would collide mid-operation.
-		operations := &copyMoveOperationsStub{translateURI: mustWebDAVTestURI(t, "cloudreve://my/elsewhere")}
-		status, err := performCopyMove(context.Background(), operations, src, dst, dstFolder, false, true, true, "u1")
-		if status != http.StatusPreconditionFailed || !errors.Is(err, errDestinationExists) {
-			t.Fatalf("unexpected result: status=%d err=%v", status, err)
+	t.Run("rename failure restores destination and source", func(t *testing.T) {
+		operations := newCopyMoveStub(map[string]string{
+			src.String(): "source",
+			dst.String(): "old",
+		})
+		failed := false
+		operations.failRename = func(_, to string) error {
+			if !failed && to == dst.String() {
+				failed = true
+				return errors.New("injected rename failure")
+			}
+			return nil
 		}
-		if len(operations.calls) != 0 {
-			t.Fatalf("unexpected operations: %v", operations.calls)
+		status, err := performCopyMove(context.Background(), operations, src, dst, dstFolder, false, true, true, "u1")
+		if err == nil || status == http.StatusNoContent || status == http.StatusCreated {
+			t.Fatalf("expected failure, got status=%d err=%v", status, err)
+		}
+		if operations.files[dst.String()] != "old" {
+			t.Fatalf("original destination not restored: %v", operations.files)
+		}
+		if operations.files[src.String()] != "source" {
+			t.Fatalf("source not restored: %v", operations.files)
+		}
+		if len(operations.files) != 2 {
+			t.Fatalf("unexpected leftover temporary files: %v", operations.files)
 		}
 	})
 
-	t.Run("intermediate is src itself", func(t *testing.T) {
-		// Same-folder rename: dstFolder/srcName resolves back to the source.
-		operations := &copyMoveOperationsStub{translateURI: src}
+	t.Run("move failure after backup restores destination", func(t *testing.T) {
+		operations := newCopyMoveStub(map[string]string{
+			src.String(): "source",
+			dst.String(): "old",
+		})
+		operations.moveErr = errors.New("injected move failure")
 		status, err := performCopyMove(context.Background(), operations, src, dst, dstFolder, false, true, true, "u1")
-		if err != nil || status != http.StatusNoContent {
-			t.Fatalf("unexpected result: status=%d err=%v", status, err)
+		if err == nil || status == http.StatusNoContent {
+			t.Fatalf("expected failure, got status=%d err=%v", status, err)
+		}
+		if operations.files[dst.String()] != "old" || operations.files[src.String()] != "source" {
+			t.Fatalf("original state not restored: %v", operations.files)
+		}
+		if len(operations.files) != 2 {
+			t.Fatalf("unexpected leftover temporary files: %v", operations.files)
 		}
 	})
 
-	t.Run("same-name move skips intermediate check", func(t *testing.T) {
-		sameNameDst := mustWebDAVTestURI(t, "cloudreve://my/other/source.temp")
-		sameNameFolder := sameNameDst.DirUri()
-		operations := &copyMoveOperationsStub{translateURI: mustWebDAVTestURI(t, "cloudreve://my/other/source.temp")}
-		status, err := performCopyMove(context.Background(), operations, src, sameNameDst, sameNameFolder, false, true, true, "u1")
+	t.Run("same-name move", func(t *testing.T) {
+		sameSrc := mustWebDAVTestURI(t, "cloudreve://my/a/source.txt")
+		sameDst := mustWebDAVTestURI(t, "cloudreve://my/b/source.txt")
+		operations := newCopyMoveStub(map[string]string{
+			sameSrc.String(): "source",
+			sameDst.String(): "old",
+		})
+		status, err := performCopyMove(context.Background(), operations, sameSrc, sameDst, sameDst.DirUri(), false, true, true, "u1")
 		if err != nil || status != http.StatusNoContent {
 			t.Fatalf("unexpected result: status=%d err=%v", status, err)
 		}
-		if operations.translateHits != 0 {
-			t.Fatalf("intermediate check ran for same-name move")
+		if operations.files[sameDst.String()] != "source" {
+			t.Fatalf("destination not replaced: %v", operations.files)
+		}
+		if len(operations.files) != 1 {
+			t.Fatalf("unexpected leftover files: %v", operations.files)
 		}
 	})
 }

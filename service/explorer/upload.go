@@ -210,6 +210,9 @@ func processChunkUpload(c *gin.Context, m manager.FileManager, session *fs.Uploa
 	if err != nil {
 		return err
 	}
+	if session.Completed {
+		return nil
+	}
 	if !allReceived {
 		// A missing session record (expired TTL, eviction, or a racing
 		// cancel) means completion can never trigger — fail loudly so the
@@ -217,6 +220,9 @@ func processChunkUpload(c *gin.Context, m manager.FileManager, session *fs.Uploa
 		dep := dependency.FromContext(c)
 		if _, ok := dep.KV().Get(manager.UploadSessionCachePrefix + session.Props.UploadSessionID); !ok {
 			return serializer.NewError(serializer.CodeUploadSessionExpired, "", nil)
+		}
+		if session.Finalizing {
+			return serializer.NewError(serializer.CodeIOFailed, "Upload completion pending", nil)
 		}
 	}
 	if allReceived {

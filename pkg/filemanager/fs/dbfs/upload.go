@@ -136,6 +136,32 @@ func (f *DBFS) PrepareUpload(ctx context.Context, req *fs.UploadRequest, opts ..
 		return nil, err
 	}
 
+	// Reload the target and its entities under the lock. Another upload may
+	// have committed between the initial read and lock acquisition, changing
+	// file existence, the primary entity, or the pending placeholder entity.
+	ancestor, err = f.getFileByPath(ctx, navigator, req.Props.Uri)
+	if err != nil && !ent.IsNotFound(err) {
+		return nil, fmt.Errorf("failed to reload ancestor: %w", err)
+	}
+	if ancestor.IsSymbolic() {
+		return nil, ErrSymbolicFolderFound
+	}
+
+	fileExisted = ancestor.Uri(false).IsSame(req.Props.Uri, hashid.EncodeUserID(f.hasher, f.user.ID))
+	if fileExisted && (req.Props.EntityType == nil || ancestor.Type() != types.FileTypeFile) {
+		return nil, fs.ErrFileExisted
+	}
+	if !fileExisted && (req.Props.EntityType != nil && *req.Props.EntityType != types.EntityTypeVersion) {
+		return nil, fs.ErrPathNotExist
+	}
+	requiredWriteCap = NavigatorCapabilityUploadFile
+	if fileExisted {
+		requiredWriteCap = NavigatorCapabilityRenameFile
+	}
+	if _, ok := ctx.Value(ByPassOwnerCheckCtxKey{}).(bool); !ok && !f.writePermitted(ancestor, requiredWriteCap) {
+		return nil, fs.ErrOwnerOnly
+	}
+
 	// Get parent folder storage policy and performs validation
 	var (
 		policy *ent.StoragePolicy
@@ -446,6 +472,9 @@ func (f *DBFS) CompleteUpload(ctx context.Context, session *fs.UploadSession) (f
 	if err := inventory.CommitWithStorageDiff(ctx, tx, f.l, f.userClient); err != nil {
 		return nil, serializer.NewError(serializer.CodeDBError, "Failed to commit file change", err)
 	}
+	// The file/entity change is durable from here on; post-commit failures
+	// must not trigger placeholder cleanup.
+	session.Committed = true
 
 	// Unlock file
 	if session.LockToken != "" {
@@ -509,23 +538,38 @@ func (f *DBFS) CancelUploadSession(ctx context.Context, path *fs.URI, sessionID 
 		return nil, nil, err
 	}
 
-	// Find placeholder entity
+	// Reload the file and its entities under the lock: the upload may have
+	// completed between the initial read and lock acquisition. Never clean up
+	// a committed entity or remove metadata from a finalized file.
+	ctx = context.WithValue(ctx, inventory.LoadFileEntity{}, true)
+	freshFile, err := f.Get(ctx, path, WithFileEntities(), WithNotRoot())
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to reload placeholder file: %w", err)
+	}
+	freshPrivate := freshFile.(*File)
+	if session != nil && (session.UID != f.user.ID || session.FileID != freshPrivate.ID()) {
+		return nil, nil, serializer.NewError(serializer.CodeNotFound, "Upload session not found", nil)
+	}
+	filePrivate = freshPrivate
+
+	// Find placeholder entity that still belongs to this upload session.
 	var entity fs.Entity
 	for _, e := range filePrivate.Entities() {
-		if sid := e.UploadSessionID(); sid != nil && sid.String() == sessionID {
+		if sid := e.UploadSessionID(); sid != nil && sid.String() == sessionID && e.ID() != filePrivate.PrimaryEntityID() {
 			entity = e
 			break
 		}
 	}
 
-	// Remove upload session metadata
-	if err := f.fileClient.RemoveMetadata(ctx, filePrivate.Model, MetadataUploadSessionID, ThumbDisabledKey); err != nil {
-		return nil, nil, serializer.NewError(serializer.CodeDBError, "Failed to remove upload session metadata", err)
+	if entity == nil {
+		// Given upload session no longer owns an uncommitted placeholder.
+		return nil, nil, nil
 	}
 
-	if entity == nil {
-		// Given upload session does not exist
-		return nil, nil, nil
+	// Remove upload session metadata only once we know the placeholder is
+	// still pending.
+	if err := f.fileClient.RemoveMetadata(ctx, filePrivate.Model, MetadataUploadSessionID, ThumbDisabledKey); err != nil {
+		return nil, nil, serializer.NewError(serializer.CodeDBError, "Failed to remove upload session metadata", err)
 	}
 
 	if session != nil && session.LockToken != "" {

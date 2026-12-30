@@ -401,30 +401,39 @@ func (f *DBFS) CreateEntity(ctx context.Context, file fs.File, policy *ent.Stora
 		o.apply(opt)
 	}
 
-	// If uploader specified previous latest version ID (etag), we should check if it's still valid.
-	if o.previousVersion != "" {
-		entityId, err := f.hasher.Decode(o.previousVersion, hashid.EntityID)
-		if err != nil {
-			return nil, serializer.NewError(serializer.CodeParamErr, "Unknown version ID", err)
-		}
-
-		entities, err := file.(*File).Model.Edges.EntitiesOrErr()
-		if err != nil || entities == nil {
-			return nil, fmt.Errorf("create entity: previous entities not load")
-		}
-
-		// File is stale during edit if the latest entity is not the same as the one specified by uploader.
-		if e := file.PrimaryEntity(); e == nil || e.ID() != entityId {
-			return nil, fs.ErrStaleVersion
-		}
-	}
-
 	fc, tx, ctx, err := inventory.WithTx(ctx, f.fileClient)
 	if err != nil {
 		return nil, serializer.NewError(serializer.CodeDBError, "Failed to start transaction", err)
 	}
 
-	fileModel := file.(*File).Model
+	// Reload the target inside the transaction so version preconditions and
+	// stale-entity cleanup use the current rows under the held path lock, not
+	// a snapshot another writer may have advanced before we acquired it.
+	ctx = context.WithValue(ctx, inventory.LoadFileEntity{}, true)
+	fileModel, err := fc.GetByID(ctx, file.(*File).Model.ID)
+	if err != nil {
+		_ = inventory.Rollback(tx)
+		if ent.IsNotFound(err) {
+			return nil, serializer.NewError(serializer.CodeNotFound, "Target file not found", err)
+		}
+		return nil, serializer.NewError(serializer.CodeDBError, "Failed to reload target file", err)
+	}
+
+	// If uploader specified previous latest version ID (etag), check it
+	// against the freshly loaded primary entity.
+	if o.previousVersion != "" {
+		entityId, err := f.hasher.Decode(o.previousVersion, hashid.EntityID)
+		if err != nil {
+			_ = inventory.Rollback(tx)
+			return nil, serializer.NewError(serializer.CodeParamErr, "Unknown version ID", err)
+		}
+
+		if fileModel.PrimaryEntity == 0 || fileModel.PrimaryEntity != entityId {
+			_ = inventory.Rollback(tx)
+			return nil, fs.ErrStaleVersion
+		}
+	}
+
 	if o.removeStaleEntities {
 		storageDiff, err := fc.RemoveStaleEntities(ctx, fileModel)
 		if err != nil {
@@ -436,7 +445,7 @@ func (f *DBFS) CreateEntity(ctx context.Context, file fs.File, policy *ent.Stora
 	}
 
 	entity, storageDiff, err := fc.CreateEntity(ctx, fileModel, &inventory.EntityParameters{
-		OwnerID:         file.(*File).Owner().ID,
+		OwnerID:         fileModel.OwnerID,
 		EntityType:      entityType,
 		StoragePolicyID: policy.ID,
 		Source:          req.Props.SavePath,
