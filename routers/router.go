@@ -1728,7 +1728,6 @@ func initMasterRouter(dep dependency.Dep) *gin.Engine {
 					// 立即锁定私密空间
 					vault.DELETE("unlock",
 						middleware.RequiredScopes(types.ScopeUserSecurityInfoWrite),
-						controllers.FromJSON[usersvc.VaultUnlockService](usersvc.VaultUnlockParameterCtx{}),
 						controllers.UserVaultLock,
 					)
 					// 关闭私密空间

@@ -543,7 +543,7 @@ func UserVaultUnlock(c *gin.Context) {
 
 // UserVaultLock closes the caller's private-space unlock session.
 func UserVaultLock(c *gin.Context) {
-	service := ParametersFromContext[*user.VaultUnlockService](c, user.VaultUnlockParameterCtx{})
+	service := &user.VaultUnlockService{}
 	err := service.Lock(c)
 	if respondErr(c, err) {
 		return
