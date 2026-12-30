@@ -882,6 +882,7 @@ dependencies = [
  "diesel",
  "diesel_migrations",
  "dirs 5.0.1",
+ "file-id",
  "flagset",
  "fuser",
  "futures",

@@ -661,13 +661,14 @@ impl Mount {
             .context("failed to convert destination path to string")?;
 
         // A rename preserves the moved file's content and timestamps. Capture
-        // whether that content was already dirty (or untracked inside the sync
-        // root) before moving the inventory row, so replacing a file cannot be
-        // mistaken for a clean remote move.
+        // whether that content was already dirty (including a cleared CFAPI
+        // IN_SYNC flag whose write event has not been processed yet) or
+        // untracked inside the sync root before moving the inventory row, so
+        // replacing a file cannot be mistaken for a clean remote move.
         let needs_reconcile = match self.inventory.query_by_path(source_path)? {
             Some(metadata) => LocalFileInfo::from_path(&destination)
-                .ok()
-                .is_some_and(|local| local_snapshot_differs(&metadata, &local)),
+                .map(|local| crate::drive::sync::local_has_changes(&local, Some(&metadata)))
+                .unwrap_or_else(|_| destination.starts_with(&sync_root)),
             None => destination.starts_with(&sync_root),
         };
 
