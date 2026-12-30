@@ -176,7 +176,6 @@ func (m *manager) CreateArchive(ctx context.Context, uris []*fs.URI, writer io.W
 	}
 
 	zipWriter := zip.NewWriter(writer)
-	defer zipWriter.Close()
 
 	// Enumerate all archive entries up front; compression itself then runs
 	// either sequentially or fanned out to workers (#3316).
@@ -202,28 +201,44 @@ func (m *manager) CreateArchive(ctx context.Context, uris []*fs.URI, writer io.W
 		}
 	}
 
+	if failed > 0 {
+		return failed, fmt.Errorf("failed to enumerate %d archive item(s): archive incomplete", failed)
+	}
+
+	var err error
 	if o.DryRun == nil && o.ArchiveCompression && o.ArchiveWorkers != 1 && len(jobs) > 1 {
-		return m.createArchiveParallel(ctx, jobs, zipWriter, o)
+		failed, err = m.createArchiveParallel(ctx, jobs, zipWriter, o)
+	} else {
+		var compressed int64
+		for _, job := range jobs {
+			if err := m.compressFileToArchive(ctx, job.parent, job.file, zipWriter, o.ArchiveCompression, o.DryRun); err != nil {
+				failed++
+				m.l.Warning("Failed to compress file %s: %s, skipping it...", job.file.Uri(false), err)
+			}
+
+			compressed += job.file.Size()
+			if o.ProgressFunc != nil {
+				o.ProgressFunc(compressed, job.file.Size(), 0)
+			}
+
+			if o.MaxArchiveSize > 0 && compressed > o.MaxArchiveSize {
+				err = fs.ErrArchiveSrcSizeTooBig
+				break
+			}
+		}
 	}
-
-	var compressed int64
-	for _, job := range jobs {
-		if err := m.compressFileToArchive(ctx, job.parent, job.file, zipWriter, o.ArchiveCompression, o.DryRun); err != nil {
-			failed++
-			m.l.Warning("Failed to compress file %s: %s, skipping it...", job.file.Uri(false), err)
-		}
-
-		compressed += job.file.Size()
-		if o.ProgressFunc != nil {
-			o.ProgressFunc(compressed, job.file.Size(), 0)
-		}
-
-		if o.MaxArchiveSize > 0 && compressed > o.MaxArchiveSize {
-			return 0, fs.ErrArchiveSrcSizeTooBig
-		}
+	if err != nil {
+		// Do not finalize the central directory on error: a partial archive
+		// must not look like a valid complete ZIP.
+		return failed, err
 	}
-
-	return failed, nil
+	if failed > 0 {
+		return failed, fmt.Errorf("failed to archive %d item(s): archive incomplete", failed)
+	}
+	if err := zipWriter.Close(); err != nil {
+		return failed, fmt.Errorf("failed to finalize archive: %w", err)
+	}
+	return 0, nil
 }
 
 func (m *manager) compressFileToArchive(ctx context.Context, parent string, file fs.File, zipWriter *zip.Writer,
@@ -232,6 +247,7 @@ func (m *manager) compressFileToArchive(ctx context.Context, parent string, file
 	if err != nil {
 		return fmt.Errorf("failed to get entity source for file %s: %w", file.Uri(false), err)
 	}
+	defer es.Close()
 
 	zipName := filepath.FromSlash(path.Join(parent, file.DisplayName()))
 	if dryrun != nil {
@@ -258,8 +274,14 @@ func (m *manager) compressFileToArchive(ctx context.Context, parent string, file
 	}
 
 	es.Apply(entitysource.WithContext(ctx))
-	_, err = io.Copy(writer, es)
-	return err
+	copied, err := io.Copy(writer, es)
+	if err != nil {
+		return err
+	}
+	if copied != file.Size() {
+		return fmt.Errorf("short read for %s: copied %d of %d bytes", file.Uri(false), copied, file.Size())
+	}
+	return nil
 
 }
 
@@ -377,12 +399,17 @@ func (m *manager) spoolEntry(ctx context.Context, job createArchiveJob) archiveE
 		return res
 	}
 	es.Apply(entitysource.WithContext(ctx))
-	_, copyErr := io.Copy(fw, io.TeeReader(es, crc))
+	copied, copyErr := io.Copy(fw, io.TeeReader(es, crc))
 	closeErr := fw.Close()
 	tmp.Close()
 	if copyErr != nil {
 		os.Remove(tmp.Name())
 		res.err = copyErr
+		return res
+	}
+	if copied != job.file.Size() {
+		os.Remove(tmp.Name())
+		res.err = fmt.Errorf("short read for %s: copied %d of %d bytes", job.file.Uri(false), copied, job.file.Size())
 		return res
 	}
 	if closeErr != nil {

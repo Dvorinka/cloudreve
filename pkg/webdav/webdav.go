@@ -32,6 +32,7 @@ import (
 	"github.com/cloudreve/Cloudreve/v4/pkg/serializer"
 	"github.com/cloudreve/Cloudreve/v4/pkg/util"
 	"github.com/gin-gonic/gin"
+	"github.com/gofrs/uuid"
 	"github.com/samber/lo"
 	"math"
 )
@@ -428,6 +429,17 @@ func handleRangedPut(ctx context.Context, c *gin.Context, user *ent.User, m mana
 		}
 	}
 
+	if session != nil && session.Completed {
+		// Repeating the final ranged PUT after a successful completion is
+		// idempotent; return the current ETag again.
+		if file, err := fm.Get(ctx, uri); err == nil {
+			if etag, err := findETag(ctx, fm, file); err == nil {
+				c.Writer.Header().Set("ETag", etag)
+			}
+		}
+		return http.StatusCreated, nil
+	}
+
 	if session == nil {
 		ttl := dep.SettingProvider().UploadSessionTTL(ctx)
 		if _, err := m.CreateUploadSession(ctx, &fs.UploadRequest{
@@ -475,12 +487,23 @@ func handleRangedPut(ctx context.Context, c *gin.Context, user *ent.User, m mana
 	if err != nil {
 		return http.StatusInternalServerError, err
 	}
+	if session.Completed {
+		if file, err := fm.Get(ctx, uri); err == nil {
+			if etag, err := findETag(ctx, fm, file); err == nil {
+				c.Writer.Header().Set("ETag", etag)
+			}
+		}
+		return http.StatusCreated, nil
+	}
 	if !allReceived {
 		// If the session record vanished mid-upload, coverage can never
 		// complete — fail so the client retries rather than leaving a stuck
 		// placeholder.
 		if _, ok := kv.Get(manager.UploadSessionCachePrefix + sessionKey); !ok {
 			return http.StatusConflict, errors.New("upload session expired")
+		}
+		if session.Finalizing {
+			return http.StatusServiceUnavailable, errors.New("upload completion pending")
 		}
 		return http.StatusCreated, nil
 	}
@@ -931,6 +954,34 @@ func parseOverwrite(value string) (bool, error) {
 	}
 }
 
+func webdavPathExists(ctx context.Context, fm copyMoveOperations, uri *fs.URI) (bool, error) {
+	_, _, err := fm.SharedAddressTranslation(ctx, uri)
+	if err == nil {
+		return true, nil
+	}
+	if ent.IsNotFound(err) {
+		return false, nil
+	}
+	return false, err
+}
+
+func webdavTempSibling(ctx context.Context, fm copyMoveOperations, folder *fs.URI, originalName string) (string, *fs.URI, error) {
+	ext := path.Ext(originalName)
+	for i := 0; i < 8; i++ {
+		id := strings.ReplaceAll(uuid.Must(uuid.NewV4()).String(), "-", "")
+		name := "cloudreve-tmp-" + id[:10] + ext
+		uri := folder.Join(name)
+		exists, err := webdavPathExists(ctx, fm, uri)
+		if err != nil {
+			return "", nil, err
+		}
+		if !exists {
+			return name, uri, nil
+		}
+	}
+	return "", nil, fmt.Errorf("failed to allocate temporary WebDAV name in %s", folder)
+}
+
 func performCopyMove(
 	ctx context.Context,
 	fm copyMoveOperations,
@@ -938,35 +989,114 @@ func performCopyMove(
 	isCopy, overwrite, dstExists bool,
 	uid string,
 ) (int, error) {
-	if srcUri.Name() != dstUri.Name() {
-		// A renamed move/copy lands at dstFolder/srcName before the rename;
-		// a different resource already occupying that path would hit the
-		// UNIQUE(parent, name) constraint mid-operation.
-		_, intermediateUri, err := fm.SharedAddressTranslation(ctx, dstFolderUri.Join(srcUri.Name()))
-		if err == nil && !intermediateUri.IsSame(srcUri, uid) {
-			return http.StatusPreconditionFailed, errDestinationExists
-		} else if err != nil && !ent.IsNotFound(err) {
-			return purposeStatusCodeFromError(err), err
-		}
-	}
+	srcName := srcUri.Name()
+	dstName := dstUri.Name()
+	srcFolderUri := srcUri.DirUri()
 
 	if dstExists {
 		if !overwrite {
 			return http.StatusPreconditionFailed, errDestinationExists
 		}
-		if err := fm.Delete(ctx, []*fs.URI{dstUri}); err != nil {
-			return purposeStatusCodeFromError(err), err
+	}
+
+	var (
+		sourceStaged  bool
+		stagedSrcName string
+		sourceMoved   bool
+		activeDstName string
+		dstBackedUp   bool
+		backupDstURI  *fs.URI
+	)
+	movedLocation := func() *fs.URI {
+		return dstFolderUri.Join(activeDstName)
+	}
+
+	rollback := func() {
+		if sourceMoved {
+			loc := movedLocation()
+			if isCopy {
+				_ = fm.Delete(ctx, []*fs.URI{loc}, fs.WithSysSkipSoftDelete(true))
+			} else {
+				if err := fm.MoveOrCopy(ctx, []*fs.URI{loc}, srcFolderUri, false); err == nil {
+					if activeDstName != srcName {
+						_, _ = fm.Rename(ctx, srcFolderUri.Join(activeDstName), srcName)
+						sourceStaged = false
+					}
+				}
+			}
+			sourceMoved = false
+		}
+		if sourceStaged {
+			_, _ = fm.Rename(ctx, srcFolderUri.Join(stagedSrcName), srcName)
+			sourceStaged = false
+		}
+		if dstBackedUp && backupDstURI != nil {
+			_, _ = fm.Rename(ctx, backupDstURI, dstName)
+			dstBackedUp = false
 		}
 	}
 
-	if err := fm.MoveOrCopy(ctx, []*fs.URI{srcUri}, dstFolderUri, isCopy); err != nil {
+	if dstExists {
+		backupName, backupURI, err := webdavTempSibling(ctx, fm, dstFolderUri, dstName)
+		if err != nil {
+			return purposeStatusCodeFromError(err), err
+		}
+		if _, err := fm.Rename(ctx, dstUri, backupName); err != nil {
+			return purposeStatusCodeFromError(err), err
+		}
+		backupDstURI = backupURI
+		dstBackedUp = true
+	}
+
+	if srcName != dstName {
+		stagedName, _, err := webdavTempSibling(ctx, fm, srcFolderUri, srcName)
+		if err != nil {
+			rollback()
+			return purposeStatusCodeFromError(err), err
+		}
+		if _, err := fm.Rename(ctx, srcUri, stagedName); err != nil {
+			rollback()
+			return purposeStatusCodeFromError(err), err
+		}
+		stagedSrcName = stagedName
+		sourceStaged = true
+		activeDstName = stagedName
+	} else {
+		activeDstName = srcName
+	}
+
+	srcMoveURI := srcUri
+	if sourceStaged {
+		srcMoveURI = srcFolderUri.Join(stagedSrcName)
+	}
+	if err := fm.MoveOrCopy(ctx, []*fs.URI{srcMoveURI}, dstFolderUri, isCopy); err != nil {
+		rollback()
 		return purposeStatusCodeFromError(err), err
 	}
+	sourceMoved = true
 
-	if dstUri.Name() != srcUri.Name() {
-		if _, err := fm.Rename(ctx, dstFolderUri.Join(srcUri.Name()), dstUri.Name()); err != nil {
+	if srcName != dstName {
+		if _, err := fm.Rename(ctx, movedLocation(), dstName); err != nil {
+			rollback()
 			return purposeStatusCodeFromError(err), err
 		}
+		activeDstName = dstName
+	}
+
+	if isCopy && sourceStaged {
+		if _, err := fm.Rename(ctx, srcFolderUri.Join(stagedSrcName), srcName); err != nil {
+			rollback()
+			return purposeStatusCodeFromError(err), err
+		}
+		sourceStaged = false
+	}
+
+	if dstBackedUp {
+		if err := fm.Delete(ctx, []*fs.URI{backupDstURI}); err != nil {
+			rollback()
+			return purposeStatusCodeFromError(err), err
+		}
+		dstBackedUp = false
 	}
 
 	if dstExists {

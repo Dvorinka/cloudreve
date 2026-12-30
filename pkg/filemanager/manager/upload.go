@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"sync"
@@ -37,7 +38,9 @@ type (
 		// CancelUploadSession cancels upload session
 		CancelUploadSession(ctx context.Context, path *fs.URI, sessionID string) error
 		// OnUploadFailed should be called when an unmanaged upload failed before complete.
-		OnUploadFailed(ctx context.Context, session *fs.UploadSession)
+		// It returns an error when cleanup could not be completed so node callers can
+		// acknowledge the failure only after reconciliation succeeds.
+		OnUploadFailed(ctx context.Context, session *fs.UploadSession) error
 		// Similar to CompleteUpload, but does not create actual uplaod session in storage.
 		PrepareUpload(ctx context.Context, req *fs.UploadRequest, opts ...fs.Option) (*fs.UploadSession, error)
 		// PreValidateUpload pre-validates an upload request.
@@ -337,33 +340,88 @@ func (m *manager) MarkChunkUploaded(ctx context.Context, session *fs.UploadSessi
 	if !ok {
 		return false, fmt.Errorf("unexpected upload session type in KV")
 	}
+	if fresh.Completed {
+		// A committed session is distinct from a merely fully-received one:
+		// retries are acknowledged without re-running completion.
+		session.Completed = true
+		return false, nil
+	}
 	if fresh.ChunksReceived == nil {
 		fresh.ChunksReceived = make(map[int]struct{})
 	}
 
-	total := expectedChunkCount(&fresh)
-	// If completion has already been claimed by a previous caller (e.g. a
-	// duplicate chunk retry after the server-side write succeeded), do not
-	// re-trigger CompleteUpload.
-	alreadyComplete := len(fresh.ChunksReceived) >= total
-
 	// Idempotent add: recording the same chunk index twice is a no-op.
 	fresh.ChunksReceived[chunkIndex] = struct{}{}
 
+	ttl := max(1, int(time.Until(fresh.Props.ExpireAt).Seconds()))
+	total := expectedChunkCount(&fresh)
+	allReceived := len(fresh.ChunksReceived) >= total
+	shouldFinalize := allReceived && !fresh.Finalizing
+	if shouldFinalize {
+		// Claim finalization so concurrent duplicate requests do not race
+		// CompleteUpload; a failed completion clears this flag in CompleteUpload.
+		fresh.Finalizing = true
+	}
+
 	// Persist the updated tracker unconditionally so retries, subsequent
 	// chunks, and completion state survive across requests.
-	ttl := max(1, int(time.Until(fresh.Props.ExpireAt).Seconds()))
 	if err := m.kv.Set(UploadSessionCachePrefix+sessionID, fresh, ttl); err != nil {
 		return false, fmt.Errorf("failed to persist upload session progress: %w", err)
 	}
 
-	// Only the caller that transitioned the tracker from incomplete to
-	// complete is allowed to trigger CompleteUpload.
-	if !alreadyComplete && len(fresh.ChunksReceived) >= total {
+	if shouldFinalize {
 		session.ChunksReceived = fresh.ChunksReceived
+		session.Finalizing = true
 		return true, nil
 	}
+	if allReceived {
+		// Another request is finalizing the same session; tell the caller
+		// completion is still pending instead of reporting success early.
+		session.ChunksReceived = fresh.ChunksReceived
+		session.Finalizing = true
+	}
 	return false, nil
+}
+
+func (m *manager) cacheCompletedSession(session *fs.UploadSession) {
+	if m.kv == nil || session == nil || session.Props == nil {
+		return
+	}
+	sid := session.Props.UploadSessionID
+	if sid == "" {
+		return
+	}
+	marked := *session
+	marked.Completed = true
+	marked.Finalizing = false
+	marked.ChunksReceived = nil
+	marked.RangesReceived = nil
+	ttl := 3600
+	if !marked.Props.ExpireAt.IsZero() {
+		ttl = max(1, int(time.Until(marked.Props.ExpireAt).Seconds()))
+	}
+	_ = m.kv.Set(UploadSessionCachePrefix+sid, marked, ttl)
+}
+
+func (m *manager) clearFinalizingSession(session *fs.UploadSession) {
+	if m.kv == nil || session == nil || session.Props == nil {
+		return
+	}
+	sid := session.Props.UploadSessionID
+	if sid == "" {
+		return
+	}
+	raw, ok := m.kv.Get(UploadSessionCachePrefix + sid)
+	if !ok {
+		return
+	}
+	fresh, ok := raw.(fs.UploadSession)
+	if !ok || fresh.Completed {
+		return
+	}
+	fresh.Finalizing = false
+	ttl := max(1, int(time.Until(fresh.Props.ExpireAt).Seconds()))
+	_ = m.kv.Set(UploadSessionCachePrefix+sid, fresh, ttl)
 }
 
 // mergeByteRanges inserts [start,end) into the sorted interval list and
@@ -422,17 +480,30 @@ func (m *manager) MarkRangeUploaded(ctx context.Context, session *fs.UploadSessi
 	if !ok {
 		return false, fmt.Errorf("unexpected upload session type in KV")
 	}
+	if fresh.Completed {
+		session.Completed = true
+		return false, nil
+	}
 
 	fresh.RangesReceived = mergeByteRanges(fresh.RangesReceived, offset, offset+length)
 
 	ttl := max(1, int(time.Until(fresh.Props.ExpireAt).Seconds()))
+	shouldFinalize := rangesCoverFull(fresh.RangesReceived, fresh.Props.Size) && !fresh.Finalizing
+	if shouldFinalize {
+		fresh.Finalizing = true
+	}
 	if err := m.kv.Set(UploadSessionCachePrefix+sessionID, fresh, ttl); err != nil {
 		return false, fmt.Errorf("failed to persist upload session progress: %w", err)
 	}
 
+	if shouldFinalize {
+		session.RangesReceived = fresh.RangesReceived
+		session.Finalizing = true
+		return true, nil
+	}
 	if rangesCoverFull(fresh.RangesReceived, fresh.Props.Size) {
 		session.RangesReceived = fresh.RangesReceived
-		return true, nil
+		session.Finalizing = true
 	}
 	return false, nil
 }
@@ -444,6 +515,11 @@ func (m *manager) CancelUploadSession(ctx context.Context, path *fs.URI, session
 	if ok {
 		sessionTyped := sessionRaw.(fs.UploadSession)
 		session = &sessionTyped
+	}
+	if session != nil && session.Completed {
+		// Finalized uploads must not be cancelled or cleaned up by late
+		// cancellation requests.
+		return nil
 	}
 
 	var (
@@ -505,12 +581,19 @@ func (m *manager) CancelUploadSession(ctx context.Context, path *fs.URI, session
 }
 
 func (m *manager) CompleteUpload(ctx context.Context, session *fs.UploadSession) (fs.File, error) {
+	if session == nil {
+		return nil, fmt.Errorf("invalid upload session")
+	}
+	if session.Completed {
+		return nil, nil
+	}
 	d, err := m.GetStorageDriver(ctx, m.CastStoragePolicyOnSlave(ctx, session.Policy))
 	if err != nil {
 		return nil, err
 	}
 
 	if err := d.CompleteUpload(ctx, session); err != nil {
+		m.clearFinalizingSession(session)
 		return nil, err
 	}
 
@@ -521,12 +604,26 @@ func (m *manager) CompleteUpload(ctx context.Context, session *fs.UploadSession)
 	if m.fs != nil {
 		file, err = m.fs.CompleteUpload(ctx, session)
 		if err != nil {
+			if session.Committed {
+				// The inventory transaction committed; only post-commit steps
+				// (unlock/read-back) failed. Finalize bookkeeping and never let
+				// the caller treat the new file as a failed placeholder.
+				m.finishCommittedUpload(ctx, session, d, session.UID)
+				return nil, fmt.Errorf("failed to finalize committed upload: %w", err)
+			}
+			m.clearFinalizingSession(session)
 			return nil, fmt.Errorf("failed to complete upload: %w", err)
 		}
 
 		ownerId = file.OwnerID()
 	}
 
+	m.finishCommittedUpload(ctx, session, d, ownerId)
+	return file, nil
+}
+
+func (m *manager) finishCommittedUpload(ctx context.Context, session *fs.UploadSession, d driver.Handler, ownerId int) {
+	ctx = context.WithoutCancel(ctx)
 	if session.SentinelTaskID > 0 {
 		// Cancel sentinel check task
 		m.l.Debug("Cancel upload sentinel check task [%d].", session.SentinelTaskID)
@@ -536,10 +633,10 @@ func (m *manager) CompleteUpload(ctx context.Context, session *fs.UploadSession)
 	}
 
 	m.onNewEntityUploaded(ctx, session, d, ownerId)
-	// Remove upload session
-	_ = m.kv.Delete(UploadSessionCachePrefix, session.Props.UploadSessionID)
+	// Keep a compact completed marker until the session expires so retries
+	// are idempotent and distinguishable from an uncommitted session.
+	m.cacheCompletedSession(session)
 	releaseUploadSessionLock(session.Props.UploadSessionID)
-	return file, nil
 }
 
 func (m *manager) Update(ctx context.Context, req *fs.UploadRequest, opts ...fs.Option) (fs.File, error) {
@@ -572,54 +669,102 @@ func (m *manager) Update(ctx context.Context, req *fs.UploadRequest, opts ...fs.
 	}
 
 	if err := m.Upload(ctx, req, uploadSession.Policy, uploadSession); err != nil {
-		m.OnUploadFailed(ctx, uploadSession)
+		_ = m.OnUploadFailed(ctx, uploadSession)
 		return nil, fmt.Errorf("failed to upload new entity: %w", err)
 	}
 
 	file, err := m.CompleteUpload(ctx, uploadSession)
 	if err != nil {
-		m.OnUploadFailed(ctx, uploadSession)
+		if !uploadSession.Committed {
+			_ = m.OnUploadFailed(ctx, uploadSession)
+		}
 		return nil, fmt.Errorf("failed to complete update: %w", err)
 	}
 
 	return file, nil
 }
 
-func (m *manager) OnUploadFailed(ctx context.Context, session *fs.UploadSession) {
+// uploadSessionOwnsPendingEntity verifies, from current database state, that
+// the file and entity still belong to this uncommitted upload session. Once a
+// session commits, the entity's upload_session_id is cleared; cleanup must
+// leave that committed file/entity alone.
+func (m *manager) uploadSessionOwnsPendingEntity(ctx context.Context, session *fs.UploadSession) bool {
+	if session == nil || session.Props == nil || session.Props.Uri == nil || m.fs == nil {
+		return false
+	}
+	sid := session.Props.UploadSessionID
+	if sid == "" {
+		return false
+	}
+	file, err := m.fs.Get(ctx, session.Props.Uri, dbfs.WithFileEntities())
+	if err != nil {
+		return false
+	}
+	if file.ID() != session.FileID {
+		return false
+	}
+	for _, entity := range file.Entities() {
+		if entity.ID() != session.EntityID || entity.ID() == file.PrimaryEntityID() {
+			continue
+		}
+		if es := entity.UploadSessionID(); es != nil && es.String() == sid {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *manager) OnUploadFailed(ctx context.Context, session *fs.UploadSession) error {
 	ctx = context.WithoutCancel(ctx)
 	if session != nil && session.Props != nil {
 		defer releaseUploadSessionLock(session.Props.UploadSessionID)
 	}
+	if session == nil || session.Props == nil {
+		return nil
+	}
+	if session.Committed {
+		// Already committed; never delete or version-control a committed file.
+		return nil
+	}
+	var cleanupErrs []error
 	if !m.stateless {
+		if !m.uploadSessionOwnsPendingEntity(ctx, session) {
+			m.l.Warning("OnUploadFailed skipped cleanup: session %s no longer owns placeholder file %d entity %d",
+				session.Props.UploadSessionID, session.FileID, session.EntityID)
+			return nil
+		}
 		if session.LockToken != "" {
 			if err := m.Unlock(ctx, session.LockToken); err != nil {
 				m.l.Warning("OnUploadFailed hook failed to unlock: %s", err)
+				cleanupErrs = append(cleanupErrs, err)
 			}
 		}
 
 		if session.NewFileCreated {
 			if err := m.Delete(ctx, []*fs.URI{session.Props.Uri}, fs.WithSysSkipSoftDelete(true)); err != nil {
 				m.l.Warning("OnUploadFailed hook failed to delete file: %s", err)
+				cleanupErrs = append(cleanupErrs, err)
 			}
 		} else if !session.Importing {
 			if _, err := m.fs.VersionControl(ctx, session.Props.Uri, session.EntityID, true); err != nil {
 				m.l.Warning("OnUploadFailed hook failed to version control: %s", err)
+				cleanupErrs = append(cleanupErrs, err)
 			}
 		}
-	} else {
-		if session == nil || session.Props == nil {
-			return
-		}
-		d, err := m.GetStorageDriver(ctx, m.CastStoragePolicyOnSlave(ctx, session.Policy))
-		if err != nil {
-			m.l.Warning("OnUploadFailed hook failed: %s", err)
-			return
-		}
-
-		if failed, err := d.Delete(ctx, session.Props.SavePath); err != nil {
-			m.l.Warning("OnUploadFailed hook failed to remove uploaded file: %s, failed file: %v", err, failed)
-		}
+		return errors.Join(cleanupErrs...)
 	}
+
+	d, err := m.GetStorageDriver(ctx, m.CastStoragePolicyOnSlave(ctx, session.Policy))
+	if err != nil {
+		m.l.Warning("OnUploadFailed hook failed: %s", err)
+		return err
+	}
+
+	if failed, err := d.Delete(ctx, session.Props.SavePath); err != nil {
+		m.l.Warning("OnUploadFailed hook failed to remove uploaded file: %s, failed file: %v", err, failed)
+		return err
+	}
+	return nil
 }
 
 // similar to Update, but expected to be executed on slave node.

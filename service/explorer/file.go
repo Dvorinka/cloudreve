@@ -80,8 +80,24 @@ func (service *ArchiveService) DownloadArchived(c *gin.Context) error {
 	c.Header("Content-Disposition", "attachment;")
 	c.Header("Content-Type", "application/zip")
 
-	if _, err := fm.CreateArchive(c, archiveSession.Uris, c.Writer); err != nil {
-		return serializer.NewError(serializer.CodeIOFailed, "Failed to create archive", err)
+	failed, err := fm.CreateArchive(c, archiveSession.Uris, c.Writer)
+	appErr := serializer.NewError(serializer.CodeIOFailed, "Failed to create archive", err)
+	if err != nil {
+		if !c.Writer.Written() {
+			// Nothing of the archive was sent yet; return a real error status
+			// instead of an HTTP 200 body.
+			c.Header("Content-Disposition", "")
+			c.Header("Content-Type", "application/json; charset=utf-8")
+			c.JSON(http.StatusInternalServerError, serializer.Err(c, appErr))
+			c.Abort()
+			return nil
+		}
+		// Headers are already committed; CreateArchive left the ZIP without a
+		// central directory so the truncation is detectable client-side.
+		return appErr
+	}
+	if failed > 0 {
+		return serializer.NewError(serializer.CodeIOFailed, "Failed to create archive", fmt.Errorf("%d item(s) failed", failed))
 	}
 
 	return nil

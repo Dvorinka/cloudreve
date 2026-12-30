@@ -293,6 +293,16 @@ type (
 		// arbitrary-range uploads (e.g. WebDAV Content-Range PUTs). Used to
 		// trigger CompleteUpload only after the whole file is covered.
 		RangesReceived [][2]int64
+		// Committed is set once the inventory transaction for this upload has
+		// committed, before post-commit unlock/read-back steps. Failure cleanup
+		// must never delete a committed file/entity.
+		Committed bool
+		// Completed marks a finalized upload session in the session cache so
+		// retries are idempotent and distinct from a merely fully-received one.
+		Completed bool
+		// Finalizing serializes completion attempts for a fully received
+		// session so only one caller commits at a time.
+		Finalizing bool
 	}
 
 	// UploadProps properties of an upload session/request.

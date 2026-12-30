@@ -174,6 +174,75 @@ func TestCreateUploadSessionMalformedSession(t *testing.T) {
 	}
 }
 
+func TestMarkChunkUploadedRetriesFinalizeAndCompletedMarker(t *testing.T) {
+	ctx := context.Background()
+	m := &manager{kv: cache.NewMemoStore("", nil)}
+	session := fs.UploadSession{
+		Props: &fs.UploadProps{
+			UploadSessionID: "retry-session",
+			Size:            100,
+			ExpireAt:        time.Now().Add(time.Hour),
+		},
+		ChunkSize: 50,
+	}
+	if err := m.kv.Set(UploadSessionCachePrefix+"retry-session", session, 60); err != nil {
+		t.Fatal(err)
+	}
+	first, err := m.MarkChunkUploaded(ctx, &session, 0)
+	if err != nil || first {
+		t.Fatalf("first chunk should not finalize: all=%v err=%v", first, err)
+	}
+	all, err := m.MarkChunkUploaded(ctx, &session, 1)
+	if err != nil || !all {
+		t.Fatalf("last chunk should claim finalization: all=%v err=%v", all, err)
+	}
+	// A concurrent/duplicate request while finalization is claimed must not
+	// start a second completion.
+	all, err = m.MarkChunkUploaded(ctx, &session, 1)
+	if err != nil || all || !session.Finalizing {
+		t.Fatalf("duplicate while finalizing: all=%v finalizing=%v err=%v", all, session.Finalizing, err)
+	}
+	// Simulate a transient CompleteUpload failure before commit.
+	m.clearFinalizingSession(&session)
+	all, err = m.MarkChunkUploaded(ctx, &session, 1)
+	if err != nil || !all {
+		t.Fatalf("retry after failed completion must re-trigger finalization: all=%v err=%v", all, err)
+	}
+	// Simulate successful completion: retries become idempotent successes.
+	m.cacheCompletedSession(&session)
+	all, err = m.MarkChunkUploaded(ctx, &session, 1)
+	if err != nil || all || !session.Completed {
+		t.Fatalf("retry after completion should report completed: all=%v completed=%v err=%v", all, session.Completed, err)
+	}
+}
+
+func TestOnUploadFailedCommittedSessionDoesNotDelete(t *testing.T) {
+	logger := logging.NewConsoleLogger(logging.LevelError)
+	m := &manager{l: logger}
+	session := &fs.UploadSession{
+		Committed:      true,
+		NewFileCreated: true,
+		FileID:         7,
+		EntityID:       9,
+		Props: &fs.UploadProps{
+			Uri:             mustUploadTestURI(t, "cloudreve://my/committed.txt"),
+			UploadSessionID: "done",
+		},
+	}
+	if err := m.OnUploadFailed(context.Background(), session); err != nil {
+		t.Fatalf("committed session cleanup must be skipped without error, got %v", err)
+	}
+}
+
+func mustUploadTestURI(t *testing.T, raw string) *fs.URI {
+	t.Helper()
+	uri, err := fs.NewUriFromString(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return uri
+}
+
 // TestOnUploadFailedStatelessDriverError ensures the cleanup hook does not
 // dereference a nil driver when GetStorageDriver fails (previously panicked).
 func TestOnUploadFailedStatelessDriverError(t *testing.T) {
