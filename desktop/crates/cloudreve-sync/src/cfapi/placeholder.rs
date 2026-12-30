@@ -644,6 +644,9 @@ pub struct LocalFileInfo {
     pub last_modified: Option<SystemTime>,
     pub placeholder_state: Option<PlaceholderState>,
     pub pin_state: PinState,
+    /// Stable local file identity used to detect path replacement between
+    /// planning and acting.
+    pub file_identity: Option<file_id::FileId>,
 }
 
 impl LocalFileInfo {
@@ -655,6 +658,7 @@ impl LocalFileInfo {
             last_modified: None,
             placeholder_state: None,
             pin_state: PinState::Unspecified,
+            file_identity: None,
         }
     }
 
@@ -695,6 +699,7 @@ impl LocalFileInfo {
             .then_some(((find_data.nFileSizeHigh as u64) << 32) | find_data.nFileSizeLow as u64);
         let last_modified = filetime_to_system_time(find_data.ftLastWriteTime);
         let placeholder_state = PlaceholderState::from_find_data(&find_data);
+        let file_identity = file_id::get_file_id(path).ok();
 
         Ok(Self {
             exists: true,
@@ -703,6 +708,7 @@ impl LocalFileInfo {
             last_modified,
             placeholder_state: Some(placeholder_state),
             pin_state: pin_state,
+            file_identity,
         })
     }
 

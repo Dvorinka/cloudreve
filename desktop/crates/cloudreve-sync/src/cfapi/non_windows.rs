@@ -241,6 +241,9 @@ pub mod placeholder {
         pub is_directory: bool,
         pub file_size: Option<u64>,
         pub last_modified: Option<SystemTime>,
+        /// Stable local file identity used to detect path replacement between
+        /// planning and acting.
+        pub file_identity: Option<file_id::FileId>,
     }
 
     impl LocalFileInfo {
@@ -251,6 +254,7 @@ pub mod placeholder {
                     is_directory: metadata.is_dir(),
                     file_size: Some(metadata.len()),
                     last_modified: metadata.modified().ok(),
+                    file_identity: file_id::get_file_id(path.as_ref()).ok(),
                 }),
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::missing()),
                 Err(err) => Err(err.into()),
@@ -263,6 +267,7 @@ pub mod placeholder {
                 is_directory: false,
                 file_size: None,
                 last_modified: None,
+                file_identity: None,
             }
         }
 

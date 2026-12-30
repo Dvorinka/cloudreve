@@ -5,6 +5,7 @@ use crate::{
         placeholder_file::PlaceholderFile,
     },
     drive::{
+        commands::MountCommand,
         mounts::Mount,
         placeholder::CrPlaceholder,
         utils::{local_path_to_cr_uri, remote_path_to_local_relative_path},
@@ -251,6 +252,79 @@ impl FailedDeletes {
     }
 }
 
+#[derive(Debug, Clone)]
+struct DeleteLocalExpectation {
+    exists: bool,
+    is_directory: bool,
+    is_placeholder: bool,
+    in_sync: bool,
+    file_identity: Option<file_id::FileId>,
+    file_size: Option<u64>,
+    last_modified_ms: Option<i64>,
+    inventory_etag: Option<String>,
+}
+
+impl DeleteLocalExpectation {
+    fn from_state(local: &LocalFileInfo, inventory: Option<&FileMetadata>) -> Self {
+        Self {
+            exists: local.exists,
+            is_directory: local.is_directory,
+            is_placeholder: local.is_placeholder(),
+            in_sync: local.in_sync(),
+            file_identity: local.file_identity,
+            file_size: local.file_size,
+            last_modified_ms: local.last_modified.and_then(system_time_to_unix_millis),
+            inventory_etag: inventory.map(|entry| entry.etag.clone()),
+        }
+    }
+}
+
+fn delete_local_mismatch(
+    path: &Path,
+    expected: &DeleteLocalExpectation,
+    current: &LocalFileInfo,
+    current_inventory: Option<&FileMetadata>,
+) -> Option<&'static str> {
+    if current_inventory.map(|entry| entry.etag.as_str()) != expected.inventory_etag.as_deref() {
+        return Some("inventory version changed");
+    }
+    if expected.exists != current.exists {
+        return Some("local existence changed");
+    }
+    if !current.exists {
+        return None;
+    }
+    if expected.is_directory != current.is_directory {
+        return Some("local type changed");
+    }
+    if expected.is_placeholder != current.is_placeholder() {
+        return Some("local placeholder replaced");
+    }
+    if expected.is_placeholder && expected.in_sync && !current.in_sync() {
+        return Some("local placeholder became dirty");
+    }
+    if let (Some(expected_id), Some(current_id)) = (expected.file_identity, current.file_identity)
+        && expected_id != current_id
+    {
+        return Some("local file identity changed");
+    }
+    if expected.file_size.is_some() && current.file_size != expected.file_size {
+        return Some("local file size changed");
+    }
+    let current_mtime = current.last_modified.and_then(system_time_to_unix_millis);
+    if expected.last_modified_ms.is_some() && current_mtime != expected.last_modified_ms {
+        return Some("local file mtime changed");
+    }
+    if current.is_directory {
+        if let Ok(mut entries) = std::fs::read_dir(path)
+            && entries.next().is_some()
+        {
+            return Some("directory has local children");
+        }
+    }
+    None
+}
+
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 enum SyncAction {
@@ -280,6 +354,7 @@ enum SyncAction {
     DeleteLocalAndInventory {
         path: PathBuf,
         skip_if_not_empty: bool,
+        expected_local: Option<DeleteLocalExpectation>,
     },
     CreateRemoteFolderIfExist {
         path: PathBuf,
@@ -493,7 +568,7 @@ pub(crate) fn local_snapshot_differs(entry: &FileMetadata, local: &LocalFileInfo
 /// Decides whether the local file carries changes that are not reflected in
 /// the last synced (base) state, using the CFAPI IN_SYNC flag as the primary
 /// signal and the recorded local snapshot as a cross-check.
-fn local_has_changes(local: &LocalFileInfo, inventory: Option<&FileMetadata>) -> bool {
+pub(crate) fn local_has_changes(local: &LocalFileInfo, inventory: Option<&FileMetadata>) -> bool {
     if !local.is_placeholder() {
         // On platforms without placeholder support (non-Windows full sync)
         // the inventory snapshot is the only signal available.
@@ -1260,6 +1335,7 @@ impl Mount {
             SyncAction::DeleteLocalAndInventory {
                 path,
                 skip_if_not_empty,
+                expected_local,
             } => {
                 if *skip_if_not_empty {
                     // Check if folder is not empty
@@ -1273,6 +1349,47 @@ impl Mount {
                             );
                             return;
                         }
+                    }
+                }
+
+                if let Some(expected) = expected_local {
+                    let current_local = match LocalFileInfo::from_path(path) {
+                        Ok(info) => info,
+                        Err(err) => {
+                            tracing::warn!(
+                                target: "drive::sync",
+                                id = %self.id,
+                                path = %path.display(),
+                                error = ?err,
+                                "Skipping deletion after local recheck failed; rescanning"
+                            );
+                            let _ = self.command_tx.send(MountCommand::Sync {
+                                local_paths: vec![path.clone()],
+                                mode: SyncMode::FullHierarchy,
+                                user_initiated: false,
+                            });
+                            return;
+                        }
+                    };
+                    let current_inventory = path
+                        .to_str()
+                        .and_then(|value| self.inventory.query_by_path(value).ok().flatten());
+                    if let Some(reason) =
+                        delete_local_mismatch(path, expected, &current_local, current_inventory.as_ref())
+                    {
+                        tracing::warn!(
+                            target: "drive::sync",
+                            id = %self.id,
+                            path = %path.display(),
+                            reason,
+                            "Skipping deletion; local or inventory state changed since plan; rescanning"
+                        );
+                        let _ = self.command_tx.send(MountCommand::Sync {
+                            local_paths: vec![path.clone()],
+                            mode: SyncMode::FullHierarchy,
+                            user_initiated: false,
+                        });
+                        return;
                     }
                 }
 
@@ -1736,6 +1853,7 @@ impl Mount {
                 plan.actions.push(SyncAction::DeleteLocalAndInventory {
                     path: path.clone(),
                     skip_if_not_empty: false,
+                    expected_local: Some(DeleteLocalExpectation::from_state(local, inventory)),
                 });
             } else {
                 let conflict_path = generate_conflict_path(path);
@@ -1784,6 +1902,21 @@ impl Mount {
         }
 
         if local.is_directory {
+            // A tracked clean placeholder directory missing remotely was
+            // deleted on the server; remove it locally only if its identity,
+            // version and emptiness still match at execution time. Untracked
+            // or locally changed directories are new content to upload.
+            if local.is_placeholder()
+                && inventory.is_some_and(|entry| entry.is_folder)
+                && !local_has_changes(local, inventory)
+            {
+                plan.actions.push(SyncAction::DeleteLocalAndInventory {
+                    path: path.clone(),
+                    skip_if_not_empty: false,
+                    expected_local: Some(DeleteLocalExpectation::from_state(local, inventory)),
+                });
+                return;
+            }
             // Local-only directories always need a remote folder, even when
             // empty: an empty assets/ tree has no files to probe with, and the
             // previous hydrated-only guard treated non-placeholder directories
@@ -1800,6 +1933,7 @@ impl Mount {
             plan.actions.push(SyncAction::DeleteLocalAndInventory {
                 path: path.clone(),
                 skip_if_not_empty: false,
+                expected_local: Some(DeleteLocalExpectation::from_state(local, inventory)),
             });
             return;
         }
@@ -1833,6 +1967,7 @@ impl Mount {
             plan.actions.push(SyncAction::DeleteLocalAndInventory {
                 path: path.clone(),
                 skip_if_not_empty: false,
+                expected_local: Some(DeleteLocalExpectation::from_state(local, inventory)),
             });
             plan.actions.push(SyncAction::CreatePlaceholderAndInventory {
                 path: path.clone(),
@@ -1898,10 +2033,13 @@ impl Mount {
                             remote: remote.clone(),
                         });
                     } else {
+                        // The remote entity changed. Always invalidate any
+                        // clean ranges retained from the previous entity so a
+                        // partial hydration cannot mix bytes from two versions.
                         plan.actions.push(SyncAction::UpdateInventoryFromRemote {
                             path: path.clone(),
                             remote: remote.clone(),
-                            invalidate_all: !local.partial_on_disk(),
+                            invalidate_all: true,
                         });
                     }
                 }
@@ -2476,6 +2614,35 @@ mod tests {
             &entry,
             &local_info(Some(999), Some(9))
         ));
+    }
+
+    #[test]
+    fn delete_local_check_preserves_replaced_files_and_directory_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("draft.txt");
+        std::fs::write(&file_path, b"original").unwrap();
+        let local = LocalFileInfo::from_path(&file_path).unwrap();
+        let expected = DeleteLocalExpectation::from_state(&local, None);
+        let current = LocalFileInfo::from_path(&file_path).unwrap();
+        assert_eq!(delete_local_mismatch(&file_path, &expected, &current, None), None);
+
+        // Atomic replacement at the same path must change identity.
+        let replacement = dir.path().join("replacement.tmp");
+        std::fs::write(&replacement, b"a different draft").unwrap();
+        std::fs::rename(&replacement, &file_path).unwrap();
+        let replaced = LocalFileInfo::from_path(&file_path).unwrap();
+        assert!(delete_local_mismatch(&file_path, &expected, &replaced, None).is_some());
+
+        let child_dir = dir.path().join("placeholder-dir");
+        std::fs::create_dir(&child_dir).unwrap();
+        let dir_local = LocalFileInfo::from_path(&child_dir).unwrap();
+        let dir_expected = DeleteLocalExpectation::from_state(&dir_local, None);
+        std::fs::write(child_dir.join("new-child.txt"), b"keep me").unwrap();
+        let dir_current = LocalFileInfo::from_path(&child_dir).unwrap();
+        assert!(
+            delete_local_mismatch(&child_dir, &dir_expected, &dir_current, None).is_some()
+        );
+        assert!(child_dir.join("new-child.txt").exists());
     }
 
     #[test]

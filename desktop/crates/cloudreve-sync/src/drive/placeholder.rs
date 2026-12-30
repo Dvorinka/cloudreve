@@ -146,14 +146,20 @@ impl CrPlaceholder {
                     .context("failed to convert to placeholder")?;
             }
 
-            // Update file metadata
-            let mut upload_options = UpdateOptions::default().mark_in_sync().metadata(
-                Metadata::default()
-                    .size(file_meta.size as u64)
-                    .changed(FileTime::from_unix_time(file_meta.updated_at)?)
-                    .written(FileTime::from_unix_time(file_meta.updated_at)?)
-                    .created(FileTime::from_unix_time(file_meta.created_at)?),
-            );
+            // Update file metadata and bind the placeholder identity blob to
+            // the current entity so retained ranges can be tied to a version.
+            let primary_entity = OsString::from(file_meta.etag.clone());
+            let entity_blob = primary_entity.into_encoded_bytes();
+            let mut upload_options = UpdateOptions::default()
+                .mark_in_sync()
+                .blob(&entity_blob)
+                .metadata(
+                    Metadata::default()
+                        .size(file_meta.size as u64)
+                        .changed(FileTime::from_unix_time(file_meta.updated_at)?)
+                        .written(FileTime::from_unix_time(file_meta.updated_at)?)
+                        .created(FileTime::from_unix_time(file_meta.created_at)?),
+                );
 
             let dehydrate_requested =
                 self.options & CrPlaceholderOptions::InvalidateAllRange as u32 != 0;

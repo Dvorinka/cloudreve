@@ -34,7 +34,7 @@ use uuid::Uuid;
 
 use crate::{
     cfapi::placeholder::LocalFileInfo,
-    drive::{placeholder::CrPlaceholder, utils::local_path_to_cr_uri},
+    drive::{placeholder::CrPlaceholder, sync::local_snapshot_differs, utils::local_path_to_cr_uri},
     inventory::{FileMetadata, InventoryDb},
     tasks::queue::QueuedTask,
 };
@@ -420,7 +420,7 @@ impl<'a> DownloadTask<'a> {
         // Download to temp file
         let download_result = match &download_url {
             Some(url) => {
-                self.download_to_temp(url, &temp_path, tracker.clone(), &reporter)
+                self.download_to_temp(url, &temp_path, file_size, tracker.clone(), &reporter)
                     .await
             }
             None => tokio::fs::File::create(&temp_path)
@@ -436,13 +436,15 @@ impl<'a> DownloadTask<'a> {
                 reporter.on_progress(&final_update);
 
                 // Replace placeholder file with downloaded content and commit
-                self.replace_and_commit_placeholder(&temp_path)
-                    .context("failed to replace and commit placeholder")?;
+                let replace_result = self
+                    .replace_and_commit_placeholder(&temp_path)
+                    .context("failed to replace and commit placeholder");
 
-                // Clean up temp file
+                // Clean up temp file whether replacement succeeded or not
                 if temp_path.exists() {
                     std::fs::remove_file(&temp_path).ok();
                 }
+                replace_result?;
 
                 info!(
                     target: "tasks::download",
@@ -468,6 +470,7 @@ impl<'a> DownloadTask<'a> {
         &self,
         url: &str,
         temp_path: &PathBuf,
+        expected_size: u64,
         tracker: Arc<DownloadProgressTracker>,
         reporter: &InMemoryDownloadProgressReporter,
     ) -> Result<()> {
@@ -514,7 +517,135 @@ impl<'a> DownloadTask<'a> {
         }
 
         file.flush().await.context("failed to flush temp file")?;
+        let downloaded = tracker.downloaded();
+        if downloaded != expected_size {
+            anyhow::bail!(
+                "Incomplete download: received {} of {} bytes",
+                downloaded,
+                expected_size
+            );
+        }
 
+        Ok(())
+    }
+
+    /// Revalidate that the local target is still the same clean placeholder
+    /// and that the expected remote version/size are still current.
+    fn revalidate_target_before_replace(&self, temp_path: &PathBuf) -> Result<()> {
+        let local_path = &self.task.payload.local_path;
+        let actual_size = std::fs::metadata(temp_path)
+            .with_context(|| format!("failed to stat downloaded temp file {}", temp_path.display()))?
+            .len();
+        let expected_size = self
+            .remote_file_info
+            .as_ref()
+            .map(|info| info.size as u64)
+            .unwrap_or(actual_size);
+        if actual_size != expected_size {
+            anyhow::bail!(
+                "Downloaded temp file has {} bytes, expected {}",
+                actual_size,
+                expected_size
+            );
+        }
+
+        let current = LocalFileInfo::from_path(local_path)
+            .context("failed to re-read local target before replacement")?;
+        if !current.exists || current.is_directory {
+            anyhow::bail!("local target disappeared or changed type during download");
+        }
+        if let Some(initial) = self.local_file_info.as_ref() {
+            if initial.is_placeholder() && !current.is_placeholder() {
+                anyhow::bail!("local target was replaced during download");
+            }
+            if let (Some(initial_id), Some(current_id)) =
+                (initial.file_identity, current.file_identity)
+                && initial_id != current_id
+            {
+                anyhow::bail!("local target file identity changed during download");
+            }
+        }
+        if current.is_placeholder() && !current.in_sync() {
+            anyhow::bail!("local target was modified during download");
+        }
+        if let Some(meta) = self.inventory_meta.as_ref() {
+            if local_snapshot_differs(meta, &current) {
+                anyhow::bail!("local target content changed during download");
+            }
+            let path_str = local_path
+                .to_str()
+                .context("failed to get local path as str")?;
+            let latest = self
+                .inventory
+                .query_by_path(path_str)
+                .context("failed to re-read inventory before replacement")?;
+            match latest {
+                Some(latest) if latest.etag == meta.etag => {}
+                _ => anyhow::bail!("inventory version changed during download"),
+            }
+        }
+        Ok(())
+    }
+
+    /// Install a downloaded temp file atomically via a same-directory staging
+    /// file, preserving the original target if any copy/rename step fails.
+    fn install_temp_file(&self, temp_path: &PathBuf, local_path: &PathBuf) -> Result<()> {
+        #[cfg(windows)]
+        {
+            use std::ffi::OsStr;
+            use std::os::windows::ffi::OsStrExt;
+            use windows::Win32::Storage::FileSystem::{REPLACE_FILE_FLAGS, ReplaceFileW};
+            use windows::core::PCWSTR;
+
+            let local_wide: Vec<u16> = OsStr::new(local_path)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let temp_wide: Vec<u16> = OsStr::new(temp_path)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+
+            let result = unsafe {
+                ReplaceFileW(
+                    PCWSTR::from_raw(local_wide.as_ptr()),
+                    PCWSTR::from_raw(temp_wide.as_ptr()),
+                    PCWSTR::null(),
+                    REPLACE_FILE_FLAGS(0),
+                    None,
+                    None,
+                )
+            };
+            if result.is_ok() {
+                return Ok(());
+            }
+            warn!(
+                target: "tasks::download",
+                task_id = %self.task.task_id,
+                error = ?result,
+                "ReplaceFileW failed, falling back to staged copy + rename"
+            );
+        }
+
+        let parent = local_path
+            .parent()
+            .context("local path has no parent directory")?;
+        std::fs::create_dir_all(parent).context("failed to create parent directory for download")?;
+        let staged = parent.join(format!(
+            ".cloudreve-download-{}.tmp",
+            self.task.task_id
+        ));
+        if staged.exists() {
+            std::fs::remove_file(&staged).ok();
+        }
+        if let Err(err) = std::fs::copy(temp_path, &staged) {
+            std::fs::remove_file(&staged).ok();
+            return Err(err).context("failed to copy temp file to staging path");
+        }
+        if let Err(err) = std::fs::rename(&staged, local_path) {
+            std::fs::remove_file(&staged).ok();
+            return Err(err).context("failed to install downloaded file over target");
+        }
         Ok(())
     }
 
@@ -534,61 +665,10 @@ impl<'a> DownloadTask<'a> {
             "Replacing placeholder content"
         );
 
-        // Use Windows ReplaceFileW for atomic replacement
-        // This preserves file attributes and provides atomicity
-        #[cfg(windows)]
-        {
-            use std::ffi::OsStr;
-            use std::os::windows::ffi::OsStrExt;
-            use windows::Win32::Storage::FileSystem::{REPLACE_FILE_FLAGS, ReplaceFileW};
-            use windows::core::PCWSTR;
-
-            // Convert paths to wide strings
-            let local_wide: Vec<u16> = OsStr::new(local_path)
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect();
-            let temp_wide: Vec<u16> = OsStr::new(temp_path)
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect();
-
-            // ReplaceFileW replaces the destination with the source
-            // The source file is deleted after the operation
-            let result = unsafe {
-                ReplaceFileW(
-                    PCWSTR::from_raw(local_wide.as_ptr()),
-                    PCWSTR::from_raw(temp_wide.as_ptr()),
-                    PCWSTR::null(),        // No backup file
-                    REPLACE_FILE_FLAGS(0), // No flags
-                    None,                  // Reserved
-                    None,                  // Reserved
-                )
-            };
-
-            if let Err(e) = result {
-                // If ReplaceFileW fails, fall back to copy + delete
-                warn!(
-                    target: "tasks::download",
-                    task_id = %self.task.task_id,
-                    error = ?e,
-                    "ReplaceFileW failed, falling back to copy"
-                );
-                std::fs::copy(temp_path, local_path)
-                    .context("failed to copy temp file to local path")?;
-            }
-        }
-
-        #[cfg(not(windows))]
-        {
-            if let Some(parent) = local_path.parent() {
-                std::fs::create_dir_all(parent)
-                    .context("failed to create parent directory for download")?;
-            }
-            // On non-Windows, just copy the file
-            std::fs::copy(temp_path, local_path)
-                .context("failed to copy temp file to local path")?;
-        }
+        self.revalidate_target_before_replace(temp_path)
+            .context("refusing to replace changed local target")?;
+        self.install_temp_file(temp_path, local_path)
+            .context("failed to install downloaded file")?;
 
         // Use CrPlaceholder to convert and mark as in-sync
         let drive_id = Uuid::from_str(self.drive_id).context("invalid drive ID")?;
