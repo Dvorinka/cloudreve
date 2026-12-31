@@ -415,7 +415,9 @@ jobs:
 
   android:
     runs-on: [self-hosted, linux, x64]
-    timeout-minutes: 30
+    # Cold release builds (assembleRelease + bundleRelease with R8) have taken
+    # ~29 min on KERN runners; leave headroom to publish the APK/AAB too.
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: android
