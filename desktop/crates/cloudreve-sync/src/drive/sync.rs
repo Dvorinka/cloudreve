@@ -736,6 +736,58 @@ fn next_child_mode(mode: SyncMode) -> SyncMode {
     }
 }
 
+fn enqueue_walk_request(
+    plan: &mut SyncPlan,
+    path: PathBuf,
+    mode: SyncMode,
+    reason: WalkReason,
+    timing: WalkTiming,
+) {
+    if plan
+        .walk_requests
+        .iter()
+        .any(|request| request.path == path && request.mode == mode)
+    {
+        return;
+    }
+
+    plan.walk_requests.push(WalkRequest {
+        path,
+        mode,
+        reason,
+        timing,
+    });
+}
+
+/// Plans a remote-only entry. On non-Windows platforms a new remote folder
+/// also queues a deferred walk so its children are discovered: Linux/macOS
+/// full sync and the FUSE mount have no CFAPI-style populate-on-open.
+fn plan_new_remote_entry(
+    path: &PathBuf,
+    mode: SyncMode,
+    remote: &FileResponse,
+    plan: &mut SyncPlan,
+) {
+    plan.actions
+        .push(SyncAction::CreatePlaceholderAndInventory {
+            path: path.clone(),
+            remote: remote.clone(),
+        });
+
+    if !cfg!(windows)
+        && remote.file_type == file_type::FOLDER
+        && matches!(mode, SyncMode::FullHierarchy | SyncMode::PathAndFirstLayer)
+    {
+        enqueue_walk_request(
+            plan,
+            path.clone(),
+            next_child_mode(mode),
+            WalkReason::ModePropagation,
+            WalkTiming::Deferred,
+        );
+    }
+}
+
 /// Whether the server answered `ParentNotExist` (40016) for a directory listing.
 ///
 /// The code is returned both when the directory is really gone and when the server cannot
@@ -1824,11 +1876,7 @@ impl Mount {
                 .await
             }
             (Some(remote_entry), false) => {
-                plan.actions
-                    .push(SyncAction::CreatePlaceholderAndInventory {
-                        path: path.clone(),
-                        remote: remote_entry.clone(),
-                    });
+                plan_new_remote_entry(path, mode, remote_entry, plan);
             }
             (None, true) => {
                 self.plan_entry_with_local_only(path, mode, local, inventory, plan);
@@ -2163,20 +2211,7 @@ impl Mount {
         timing: WalkTiming,
         plan: &mut SyncPlan,
     ) {
-        if plan
-            .walk_requests
-            .iter()
-            .any(|request| request.path == path && request.mode == mode)
-        {
-            return;
-        }
-
-        plan.walk_requests.push(WalkRequest {
-            path,
-            mode,
-            reason,
-            timing,
-        });
+        enqueue_walk_request(plan, path, mode, reason, timing);
     }
 
     async fn process_walk_requests(
@@ -2436,6 +2471,83 @@ mod tests {
             primary_entity: etag.map(|value| value.to_string()),
             ..Default::default()
         }
+    }
+
+    fn folder_response(name: &str) -> FileResponse {
+        FileResponse {
+            file_type: file_type::FOLDER,
+            id: format!("{name}-id"),
+            name: name.to_string(),
+            created_at: "1970-01-01T00:00:00Z".to_string(),
+            updated_at: "1970-01-01T00:00:00Z".to_string(),
+            size: 0,
+            path: format!("cloudreve://{name}"),
+            primary_entity: Some("folder-etag".to_string()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn new_remote_folder_is_walked_recursively_on_non_windows() {
+        let mut plan = SyncPlan::default();
+        let path = PathBuf::from("/sync/A");
+        plan_new_remote_entry(&path, SyncMode::FullHierarchy, &folder_response("A"), &mut plan);
+
+        assert_eq!(plan.actions.len(), 1);
+        assert!(matches!(
+            plan.actions[0],
+            SyncAction::CreatePlaceholderAndInventory { .. }
+        ));
+        if cfg!(windows) {
+            assert!(plan.walk_requests.is_empty());
+        } else {
+            assert_eq!(plan.walk_requests.len(), 1);
+            assert_eq!(plan.walk_requests[0].path, path);
+            assert_eq!(plan.walk_requests[0].mode, SyncMode::FullHierarchy);
+            assert_eq!(plan.walk_requests[0].timing, WalkTiming::Deferred);
+        }
+    }
+
+    #[test]
+    fn new_remote_folder_path_and_first_layer_walks_children_only() {
+        let mut plan = SyncPlan::default();
+        let path = PathBuf::from("/sync/A");
+        plan_new_remote_entry(
+            &path,
+            SyncMode::PathAndFirstLayer,
+            &folder_response("A"),
+            &mut plan,
+        );
+
+        if cfg!(windows) {
+            assert!(plan.walk_requests.is_empty());
+        } else {
+            assert_eq!(plan.walk_requests.len(), 1);
+            assert_eq!(plan.walk_requests[0].mode, SyncMode::PathOnly);
+            assert_eq!(plan.walk_requests[0].timing, WalkTiming::Deferred);
+        }
+    }
+
+    #[test]
+    fn new_remote_folder_path_only_and_files_do_not_queue_walks() {
+        let mut folder_plan = SyncPlan::default();
+        plan_new_remote_entry(
+            &PathBuf::from("/sync/A"),
+            SyncMode::PathOnly,
+            &folder_response("A"),
+            &mut folder_plan,
+        );
+        assert!(folder_plan.walk_requests.is_empty());
+
+        let mut file_plan = SyncPlan::default();
+        plan_new_remote_entry(
+            &PathBuf::from("/sync/test.txt"),
+            SyncMode::FullHierarchy,
+            &file_response(Some("etag"), "1970-01-01T00:00:00Z"),
+            &mut file_plan,
+        );
+        assert_eq!(file_plan.actions.len(), 1);
+        assert!(file_plan.walk_requests.is_empty());
     }
 
     fn local_info(mtime_ms: Option<i64>, size: Option<u64>) -> LocalFileInfo {

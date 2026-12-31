@@ -102,6 +102,7 @@
     "hideTrayIcon": "Ocultar icono de bandeja",
     "hideTrayIconDescription": "Ejecutar en segundo plano sin icono en la bandeja del sistema",
     "reconnect": "Reconectar",
+    "retry": "Reintentar",
     "storage": "Almacenamiento",
     "openFolder": "Abrir carpeta",
     "openSite": "Abrir sitio",
@@ -119,7 +120,8 @@
       "active": "Activo",
       "eventPushLost": "Pérdida de notificaciones en tiempo real",
       "shellIntegrationDegraded": "Integración con el gestor de archivos degradada",
-      "credentialExpired": "Credenciales expiradas"
+      "credentialExpired": "Credenciales expiradas",
+      "failed": "Error al iniciar"
     }
   },
   "about": {

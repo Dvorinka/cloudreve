@@ -11,6 +11,15 @@ pub struct DriveState {
     pub drives: Vec<DriveConfig>,
 }
 
+/// A configured drive whose mount failed to start. Kept in memory and in
+/// `drives.json` so the failure can be surfaced and retried without losing
+/// credentials or inventory.
+#[derive(Debug, Clone)]
+pub struct FailedDrive {
+    pub config: DriveConfig,
+    pub error: String,
+}
+
 /// Summary of the current status including drives and recent tasks
 #[derive(Debug, Clone, Serialize)]
 pub struct StatusSummary {
@@ -191,6 +200,9 @@ pub struct DriveInfo {
     pub sync_mode: String,
     /// Current drive status
     pub status: DriveInfoStatus,
+    /// Startup failure detail for a drive that failed to mount
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     /// Capacity summary (None if not available)
     pub capacity: Option<CapacitySummary>,
     /// Additional endpoints configured for this drive
@@ -219,6 +231,8 @@ pub enum DriveInfoStatus {
     ShellIntegrationDegraded,
     /// Credentials have expired
     CredentialExpired,
+    /// Drive failed to start and is kept configured for retry
+    Failed,
 }
 
 /// Format bytes into a human-readable string (e.g., "1.5 GB")

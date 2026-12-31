@@ -102,6 +102,7 @@
     "hideTrayIcon": "隱藏系統匣圖示",
     "hideTrayIconDescription": "在背景執行而不顯示系統匣圖示",
     "reconnect": "重新連線",
+    "retry": "重試",
     "storage": "儲存空間",
     "openFolder": "開啟資料夾",
     "openSite": "開啟網站",
@@ -119,7 +120,8 @@
       "active": "活躍",
       "eventPushLost": "即時事件推送中斷",
       "shellIntegrationDegraded": "檔案管理員整合降級",
-      "credentialExpired": "憑證已過期"
+      "credentialExpired": "憑證已過期",
+      "failed": "啟動失敗"
     }
   },
   "about": {

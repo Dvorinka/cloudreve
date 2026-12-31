@@ -102,6 +102,7 @@
     "hideTrayIcon": "Infobereichssymbol ausblenden",
     "hideTrayIconDescription": "Im Hintergrund ohne Infobereichssymbol ausführen",
     "reconnect": "Neu verbinden",
+    "retry": "Erneut versuchen",
     "storage": "Speicher",
     "openFolder": "Ordner öffnen",
     "openSite": "Website öffnen",
@@ -119,7 +120,8 @@
       "active": "Aktiv",
       "eventPushLost": "Echtzeit-Event-Push unterbrochen",
       "shellIntegrationDegraded": "Dateimanager-Integration beeinträchtigt",
-      "credentialExpired": "Anmeldedaten abgelaufen"
+      "credentialExpired": "Anmeldedaten abgelaufen",
+      "failed": "Start fehlgeschlagen"
     }
   },
   "about": {

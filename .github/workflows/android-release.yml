@@ -133,8 +133,29 @@ jobs:
             echo "ANDROID_KEY_PASSWORD=${{ secrets.ANDROID_KEY_PASSWORD }}"
           } >> "$GITHUB_ENV"
 
+      - name: Derive Android version from tag
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'android-v')
+        run: |
+          set -e
+          tag="$GITHUB_REF_NAME"
+          version_name="${tag#android-v}"
+          core="${version_name%%-*}"
+          IFS=. read -r major minor patch <<< "$core"
+          if ! [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ && "$patch" =~ ^[0-9]+$ ]]; then
+            echo "::error::Cannot derive Android version from tag $tag"
+            exit 1
+          fi
+          version_code=$((10#$major * 1000000 + 10#$minor * 10000 + 10#$patch * 10))
+          echo "VERSION_NAME=$version_name" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$version_code" >> "$GITHUB_ENV"
+
       - name: Build release APK + AAB
-        run: ./gradlew :app:assembleRelease :app:bundleRelease --console=plain
+        run: |
+          args=()
+          if [ -n "${VERSION_NAME:-}" ]; then
+            args+=("-PversionName=$VERSION_NAME" "-PversionCode=$VERSION_CODE")
+          fi
+          ./gradlew :app:assembleRelease :app:bundleRelease --console=plain "${args[@]}"
 
       - name: Publish GitHub release
         env:

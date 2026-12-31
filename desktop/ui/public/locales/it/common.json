@@ -102,6 +102,7 @@
     "hideTrayIcon": "Nascondi icona nella barra delle applicazioni",
     "hideTrayIconDescription": "Esegui in background senza icona nell'area di notifica",
     "reconnect": "Riconnetti",
+    "retry": "Riprova",
     "storage": "Archiviazione",
     "openFolder": "Apri cartella",
     "openSite": "Apri sito",
@@ -119,7 +120,8 @@
       "active": "Attivo",
       "eventPushLost": "Connessione push eventi in tempo reale persa",
       "shellIntegrationDegraded": "Integrazione con il file manager degradata",
-      "credentialExpired": "Credenziali scadute"
+      "credentialExpired": "Credenziali scadute",
+      "failed": "Avvio non riuscito"
     }
   },
   "about": {
