@@ -55,10 +55,9 @@ jobs:
   server:
     runs-on: [self-hosted, linux, x64]
     # GoReleaser cold-builds 11 targets; v4.23.27 took 43m20s in this step
-    # alone and the job hit the old 45m cap right after the last step
-    # succeeded, skipping the dependent images jobs. Keep headroom for the
-    # full cold build plus archive/upload/post steps.
-    timeout-minutes: 75
+    # alone and v4.23.32's cold build plus hooks took ~60m. Keep headroom
+    # for the full cold build plus archive/upload/post steps.
+    timeout-minutes: 120
     env:
       # GoReleaser builds 11 Go targets then archives/checksums in one job;
       # docker image builds moved to the parallel `images` matrix below.
@@ -102,7 +101,9 @@ jobs:
         with:
           distribution: goreleaser
           version: '~> v2'
-          args: release --clean --parallelism 2
+          # GoReleaser defaults to a 1h timeout; cold 11-target builds plus
+          # asset hooks have exceeded that. Give it room beyond the job cap.
+          args: release --clean --parallelism 2 --timeout 2h
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # KERN runners OOM-killed parallel `go build` compiles
@@ -238,7 +239,9 @@ jobs:
       matrix:
         ro: [[self-hosted, linux, x64], [self-hosted, windows, x64], [self-hosted, macos, x64]]
     runs-on: ${{ matrix.ro }}
-    timeout-minutes: 60
+    # Cold Tauri release builds have taken ~52 min on macOS plus bundle
+    # upload; leave headroom for the publish step.
+    timeout-minutes: 120
     env:
       # Tauri's target dir blows the default work-root budget (half of free
       # disk at job start). Same ceiling CI uses for the desktop job.
@@ -415,7 +418,9 @@ jobs:
 
   android:
     runs-on: [self-hosted, linux, x64]
-    timeout-minutes: 30
+    # Cold release builds (assembleRelease + bundleRelease with R8) have taken
+    # ~29 min on KERN runners; leave headroom to publish the APK/AAB too.
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: android
