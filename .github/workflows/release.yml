@@ -238,7 +238,9 @@ jobs:
       matrix:
         ro: [[self-hosted, linux, x64], [self-hosted, windows, x64], [self-hosted, macos, x64]]
     runs-on: ${{ matrix.ro }}
-    timeout-minutes: 60
+    # Cold Tauri release builds have taken ~52 min on macOS plus bundle
+    # upload; leave headroom for the publish step.
+    timeout-minutes: 120
     env:
       # Tauri's target dir blows the default work-root budget (half of free
       # disk at job start). Same ceiling CI uses for the desktop job.
