@@ -4,6 +4,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+val versionNameOverride = providers.gradleProperty("versionName")
+val versionCodeOverride = providers.gradleProperty("versionCode")
+
 android {
     namespace = "org.cloudreve.android"
     compileSdk = 37
@@ -12,8 +15,8 @@ android {
         applicationId = "com.tdvorak.cloudreve"
         minSdk = 28
         targetSdk = 36
-        versionCode = 9
-        versionName = "1.3.5"
+        versionCode = versionCodeOverride.orNull?.toIntOrNull() ?: 9
+        versionName = versionNameOverride.orNull ?: "1.3.5"
     }
 
     signingConfigs {

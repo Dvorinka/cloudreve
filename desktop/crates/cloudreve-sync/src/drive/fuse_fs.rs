@@ -999,6 +999,35 @@ fn statvfs(path: &Path) -> Option<libc::statvfs> {
     if rc == 0 { Some(stat) } else { None }
 }
 
+/// Lazily detach a stale FUSE mount left behind by a crashed run. Only FUSE
+/// mounts are swept; a foreign non-FUSE mount (separate disk, bind mount) is
+/// left alone and the mount fails loudly instead of detaching the user's
+/// filesystem.
+pub fn cleanup_stale_mount(mountpoint: &Path) {
+    if !is_fuse_mountpoint(mountpoint) {
+        return;
+    }
+    for tool in ["fusermount3", "fusermount"] {
+        let unmounted = std::process::Command::new(tool)
+            .args(["-u", "-z"])
+            .arg(mountpoint)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if unmounted {
+            return;
+        }
+    }
+    tracing::warn!(
+        target: "drive::fuse",
+        mountpoint = %mountpoint.display(),
+        "Failed to lazily unmount stale FUSE mount"
+    );
+}
+
 /// Spawn the FUSE session in the background. The returned session unmounts on
 /// drop; callers must keep it alive for the mount's lifetime.
 pub fn spawn(fs: CloudreveFs, mountpoint: &Path) -> io::Result<fuser::BackgroundSession> {
@@ -1006,22 +1035,7 @@ pub fn spawn(fs: CloudreveFs, mountpoint: &Path) -> io::Result<fuser::Background
     // SessionACL::Owner, and allow_other would require user_allow_other in
     // /etc/fuse.conf. Lazily unmount a stale mount left by a crashed run
     // instead, so the mountpoint is never blocked.
-    if is_fuse_mountpoint(mountpoint) {
-        for tool in ["fusermount3", "fusermount"] {
-            let unmounted = std::process::Command::new(tool)
-                .args(["-u", "-z"])
-                .arg(mountpoint)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-            if unmounted {
-                break;
-            }
-        }
-    }
+    cleanup_stale_mount(mountpoint);
     let mut config = fuser::Config::default();
     config.mount_options = vec![fuser::MountOption::FSName("cloudreve".to_string())];
     config.n_threads = Some(4);
@@ -1029,25 +1043,52 @@ pub fn spawn(fs: CloudreveFs, mountpoint: &Path) -> io::Result<fuser::Background
 }
 
 /// True when `path` is the root of a FUSE filesystem — i.e. a stale mount
-/// left behind by a crashed run. Only FUSE mounts are swept; a foreign
-/// non-FUSE mount (separate disk, bind mount) is left alone and the mount
-/// fails loudly instead of detaching the user's filesystem.
+/// left behind by a crashed run.
 fn is_fuse_mountpoint(path: &Path) -> bool {
-    const FUSE_SUPER_MAGIC: i64 = 0x6573_5546; // "FUSE" little-endian
     use std::os::unix::ffi::OsStrExt;
     let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
         return false;
     };
     let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statfs(c_path.as_ptr(), &mut stat) } != 0 {
-        return false;
+    let result = if unsafe { libc::statfs(c_path.as_ptr(), &mut stat) } == 0 {
+        Ok(stat)
+    } else {
+        Err(io::Error::last_os_error())
+    };
+    statfs_indicates_fuse(result)
+}
+
+fn statfs_indicates_fuse(result: io::Result<libc::statfs>) -> bool {
+    const FUSE_SUPER_MAGIC: i64 = 0x6573_5546; // "FUSE" little-endian
+    match result {
+        Ok(stat) => stat.f_type == FUSE_SUPER_MAGIC,
+        // A dead FUSE mount whose daemon is gone can fail statfs with
+        // ENOTCONN; treat that as a stale mount to detach lazily.
+        Err(err) => err.raw_os_error() == Some(libc::ENOTCONN),
     }
-    stat.f_type == FUSE_SUPER_MAGIC
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn statfs_treats_enotconn_as_stale_fuse_mount() {
+        let mut fuse_stat: libc::statfs = unsafe { std::mem::zeroed() };
+        fuse_stat.f_type = 0x6573_5546;
+        assert!(statfs_indicates_fuse(Ok(fuse_stat)));
+
+        let mut other_stat: libc::statfs = unsafe { std::mem::zeroed() };
+        other_stat.f_type = 0xEF53;
+        assert!(!statfs_indicates_fuse(Ok(other_stat)));
+
+        assert!(statfs_indicates_fuse(Err(io::Error::from_raw_os_error(
+            libc::ENOTCONN
+        ))));
+        assert!(!statfs_indicates_fuse(Err(io::Error::from_raw_os_error(
+            libc::ENOENT
+        ))));
+    }
 
     #[test]
     fn inode_table_interns_paths_bidirectionally() {

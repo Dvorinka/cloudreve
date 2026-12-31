@@ -102,6 +102,7 @@
     "hideTrayIcon": "トレイアイコンを非表示",
     "hideTrayIconDescription": "システムトレイアイコンなしでバックグラウンド実行",
     "reconnect": "再接続",
+    "retry": "再試行",
     "storage": "ストレージ",
     "openFolder": "フォルダを開く",
     "openSite": "サイトを開く",
@@ -119,7 +120,8 @@
       "active": "アクティブ",
       "eventPushLost": "リアルタイムイベントプッシュが切断",
       "shellIntegrationDegraded": "ファイルマネージャー連携が低下",
-      "credentialExpired": "認証期限切れ"
+      "credentialExpired": "認証期限切れ",
+      "failed": "起動に失敗しました"
     }
   },
   "about": {

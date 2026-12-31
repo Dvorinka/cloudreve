@@ -126,6 +126,7 @@
     "hideTrayIcon": "Hide tray icon",
     "hideTrayIconDescription": "Run in the background without a system tray icon",
     "reconnect": "Reconnect",
+    "retry": "Retry",
     "storage": "Storage",
     "openFolder": "Open folder",
     "openSite": "Open site",
@@ -143,7 +144,8 @@
       "active": "Active",
       "eventPushLost": "Real time event push lost",
       "shellIntegrationDegraded": "File manager integration degraded",
-      "credentialExpired": "Credential Expired"
+      "credentialExpired": "Credential Expired",
+      "failed": "Failed to start"
     },
     "drivesSubtitle": "Manage connected servers, sync modes, and OS file manager integration.",
     "generalSubtitle": "Launch behavior, notifications, language, and diagnostic logging.",

@@ -12,6 +12,7 @@ export interface DriveInfo {
   remote_path: string;
   sync_mode?: "full" | "on_demand";
   status: DriveStatus;
+  error?: string | null;
   capacity?: CapacitySummary;
   alternate_urls?: string[];
   routing_mode?: RoutingMode;
@@ -60,7 +61,7 @@ export interface PlatformIntegrationStatus {
   helpers: PlatformHelperStatus[];
 }
 
-export type DriveStatus = "active" | "event_push_lost" | "shell_integration_degraded" | "credential_expired";
+export type DriveStatus = "active" | "event_push_lost" | "shell_integration_degraded" | "credential_expired" | "failed";
 
 export interface CapacitySummary {
   total: number;

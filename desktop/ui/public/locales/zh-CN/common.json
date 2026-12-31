@@ -102,6 +102,7 @@
     "hideTrayIcon": "隐藏托盘图标",
     "hideTrayIconDescription": "在后台运行而不显示系统托盘图标",
     "reconnect": "重新连接",
+    "retry": "重试",
     "storage": "存储空间",
     "openFolder": "打开文件夹",
     "openSite": "打开站点",
@@ -119,7 +120,8 @@
       "active": "活跃",
       "eventPushLost": "实时事件推送丢失",
       "shellIntegrationDegraded": "文件管理器集成降级",
-      "credentialExpired": "凭证已过期"
+      "credentialExpired": "凭证已过期",
+      "failed": "启动失败"
     }
   },
   "about": {

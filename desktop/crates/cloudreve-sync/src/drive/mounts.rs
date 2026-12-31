@@ -660,6 +660,9 @@ impl Mount {
                     // Sweep interrupted hydration leftovers from a previous run.
                     let tmp_dir = crate::drive::fuse_fs::CloudreveFs::tmp_dir(&data_root, &self.id);
                     let _ = std::fs::remove_dir_all(&tmp_dir);
+                    // Detach a stale mount before touching the mountpoint:
+                    // create_dir_all fails with EEXIST on a dead FUSE mount.
+                    crate::drive::fuse_fs::cleanup_stale_mount(&sync_path);
                     std::fs::create_dir_all(&sync_path)
                         .context("failed to create FUSE mountpoint")?;
                     let (remote_base, drive_id) = {

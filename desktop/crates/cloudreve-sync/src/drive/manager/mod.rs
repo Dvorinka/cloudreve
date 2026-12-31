@@ -21,6 +21,9 @@ use tokio::sync::{mpsc, Mutex, RwLock};
 
 pub struct DriveManager {
     pub(super) drives: Arc<RwLock<HashMap<String, Arc<Mount>>>>,
+    /// Drives that failed to start during load, retained for display/retry
+    /// and persisted back to drives.json.
+    failed_drives: Arc<RwLock<HashMap<String, FailedDrive>>>,
     config_dir: PathBuf,
     pub(super) inventory: Arc<InventoryDb>,
     pub(super) command_tx: mpsc::UnboundedSender<ManagerCommand>,
@@ -50,6 +53,7 @@ impl DriveManager {
         Ok(Self {
             config_dir,
             drives: Arc::new(RwLock::new(HashMap::new())),
+            failed_drives: Arc::new(RwLock::new(HashMap::new())),
             inventory: Arc::new(InventoryDb::new().context("Failed to create inventory database")?),
             command_tx,
             command_rx: Arc::new(Mutex::new(Some(command_rx))),
@@ -94,6 +98,7 @@ impl DriveManager {
 
         // Add drives to manager
         let mut count = 0;
+        let mut failed: HashMap<String, FailedDrive> = HashMap::new();
         for config in state.drives.iter() {
             match self.add_drive(config.clone()).await {
                 Ok(_) => {
@@ -101,6 +106,19 @@ impl DriveManager {
                 }
                 Err(e) => {
                     tracing::error!(target: "drive", drive_id = %config.id, error = ?e, "Failed to add drive, skipping");
+                    let mut failed_config = config.clone();
+                    failed_config.credentials.refresh_token =
+                        crate::credentials::protect_refresh_token(
+                            &failed_config.id,
+                            &failed_config.credentials.refresh_token,
+                        );
+                    failed.insert(
+                        failed_config.id.clone(),
+                        FailedDrive {
+                            config: failed_config,
+                            error: format!("{e:#}"),
+                        },
+                    );
                     // crate::utils::toast::send_warning_toast(
                     //     &t!("driveLoadFailed"),
                     //     &format!("{}: {}", config.name, e),
@@ -108,8 +126,15 @@ impl DriveManager {
                 }
             }
         }
+        let failed_count = failed.len();
+        *self.failed_drives.write().await = failed;
 
-        tracing::info!(target: "drive", count = count, "Loaded drive(s) from config");
+        tracing::info!(
+            target: "drive",
+            count = count,
+            failed = failed_count,
+            "Loaded drive(s) from config"
+        );
 
         // Mounts mutate their config during startup (credential refresh,
         // package-identity repair) and request persistence asynchronously;
@@ -132,7 +157,12 @@ impl DriveManager {
     async fn cleanup_orphaned_inventory(&self) {
         let configured_ids: std::collections::HashSet<String> = {
             let read_guard = self.drives.read().await;
-            read_guard.keys().cloned().collect()
+            let failed_guard = self.failed_drives.read().await;
+            read_guard
+                .keys()
+                .chain(failed_guard.keys())
+                .cloned()
+                .collect()
         };
 
         let inventory_ids = match self.inventory.list_drive_ids() {
@@ -180,6 +210,14 @@ impl DriveManager {
         for (_, mount) in write_guard.iter() {
             let config = mount.get_config().await;
             new_state.drives.push(config);
+        }
+        // Keep drives that failed to start in the config so a transient
+        // startup error never deletes them or their credentials.
+        {
+            let failed_guard = self.failed_drives.read().await;
+            for failed in failed_guard.values() {
+                new_state.drives.push(failed.config.clone());
+            }
         }
 
         let content =
@@ -281,6 +319,9 @@ impl DriveManager {
         let mut write_guard = self.drives.write().await;
         let id = mount_arc.id.clone();
         write_guard.insert(id.clone(), mount_arc);
+        // A retried drive is now mounted; drop its failed entry so persist
+        // cannot write the same config twice.
+        self.failed_drives.write().await.remove(&id);
         Ok(id)
     }
 
@@ -326,32 +367,111 @@ impl DriveManager {
     ///
     /// Note: The caller is responsible for calling `persist()` after this to save the config.
     pub async fn remove_drive(&self, id: &str) -> Result<Option<DriveConfig>> {
-        let mut write_guard = self.drives.write().await;
-
-        // Remove the mount from the map
-        let mount = match write_guard.remove(id) {
+        // Remove an active mount if present.
+        let mount = { self.drives.write().await.remove(id) };
+        let mount = match mount {
             Some(m) => m,
-            None => return Ok(None),
+            None => {
+                // Fall back to a drive whose startup failed.
+                let failed = { self.failed_drives.write().await.remove(id) };
+                let Some(failed) = failed else {
+                    return Ok(None);
+                };
+                let config = failed.config;
+                if let Err(e) = self.inventory.nuke_drive(id) {
+                    tracing::error!(
+                        target: "drive::manager",
+                        drive_id = %id,
+                        error = %e,
+                        "Failed to nuke failed drive inventory"
+                    );
+                }
+                crate::credentials::delete_refresh_token(id);
+                #[cfg(not(windows))]
+                if let Err(e) = crate::drive::sidebar::unpin(&config.sync_path) {
+                    tracing::warn!(
+                        target: "drive::manager",
+                        drive_id = %id,
+                        error = %e,
+                        "Failed to remove file-manager sidebar entry"
+                    );
+                }
+                #[cfg(target_os = "linux")]
+                if config.is_ondemand() {
+                    let store = config.data_root();
+                    let tmp = crate::drive::fuse_fs::CloudreveFs::tmp_dir(&store, &config.id);
+                    for dir in [store, tmp] {
+                        if let Err(e) = std::fs::remove_dir_all(&dir)
+                            && e.kind() != std::io::ErrorKind::NotFound
+                        {
+                            tracing::warn!(
+                                target: "drive::manager",
+                                drive_id = %id,
+                                path = %dir.display(),
+                                error = %e,
+                                "Failed to remove FUSE store directory"
+                            );
+                        }
+                    }
+                }
+                if self.is_empty().await {
+                    self.event_broadcaster.no_drive();
+                }
+                tracing::info!(
+                    target: "drive::manager",
+                    drive_id = %id,
+                    "Failed drive removed successfully"
+                );
+                return Ok(Some(config));
+            }
         };
 
         // Get the config before deleting the mount
         let config = mount.get_config().await;
-
-        // Drop the write guard before calling delete to avoid potential deadlocks
-        drop(write_guard);
 
         // Delete the mount (unregister sync root, cleanup, etc.)
         mount.delete().await.context("Failed to delete mount")?;
         crate::credentials::delete_refresh_token(id);
 
         // Broadcast no_drive event if no drives remain
-        if self.drives.read().await.is_empty() {
+        if self.is_empty().await {
             self.event_broadcaster.no_drive();
         }
 
         tracing::info!(target: "drive::manager", drive_id = %id, "Drive removed successfully");
 
         Ok(Some(config))
+    }
+
+    /// Retry starting a drive that failed to load. The config and inventory
+    /// were retained, so a successful retry resumes the existing drive.
+    pub async fn retry_drive(&self, id: &str) -> Result<()> {
+        let config = {
+            let failed_guard = self.failed_drives.read().await;
+            failed_guard.get(id).map(|failed| failed.config.clone())
+        };
+        let Some(config) = config else {
+            return Err(anyhow::anyhow!("Drive not found: {}", id));
+        };
+
+        match self.add_drive(config).await {
+            Ok(_) => {
+                self.persist().await?;
+                tracing::info!(
+                    target: "drive::manager",
+                    drive_id = %id,
+                    "Drive started after retry"
+                );
+                Ok(())
+            }
+            Err(e) => {
+                let message = format!("{e:#}");
+                if let Some(failed) = self.failed_drives.write().await.get_mut(id) {
+                    failed.error = message;
+                }
+                Err(e)
+            }
+        }
     }
 
     /// Get a drive by ID
@@ -368,13 +488,19 @@ impl DriveManager {
         for mount in read_guard.values() {
             drives.push(mount.get_config().await);
         }
+        drop(read_guard);
+        let failed = self.failed_drives.read().await;
+        drives.extend(failed.values().map(|failed| failed.config.clone()));
 
         drives
     }
 
-    /// Return whether there are currently no mounted drives.
+    /// Return whether there are currently no configured drives.
     pub async fn is_empty(&self) -> bool {
-        self.drives.read().await.is_empty()
+        if !self.drives.read().await.is_empty() {
+            return false;
+        }
+        self.failed_drives.read().await.is_empty()
     }
 
     /// Update drive configuration
@@ -647,6 +773,13 @@ impl DriveManager {
         for mount in read_guard.values() {
             drives.push(mount.get_config().await);
         }
+        drives.extend(
+            self.failed_drives
+                .read()
+                .await
+                .values()
+                .map(|failed| failed.config.clone()),
+        );
 
         // Query recent tasks from inventory (filtered by drive_id if provided)
         let recent_tasks = self
@@ -829,7 +962,50 @@ impl DriveManager {
                     DriveSyncMode::Full => "full".to_string(),
                 },
                 status,
+                error: None,
                 capacity,
+                alternate_urls: config.alternate_urls.clone(),
+                routing_mode: config.routing_mode,
+                accent_color: config.accent_color.clone(),
+                active_endpoint: config
+                    .active_endpoint
+                    .clone()
+                    .or_else(|| Some(config.instance_url.clone())),
+                route_kind: if config.route_kind.is_empty() {
+                    if is_local_endpoint(&config.instance_url) {
+                        "lan".to_string()
+                    } else {
+                        "public".to_string()
+                    }
+                } else {
+                    config.route_kind.clone()
+                },
+                active_rtt_ms: config.active_rtt_ms,
+            });
+        }
+        drop(read_guard);
+
+        let failed_drives: Vec<FailedDrive> =
+            self.failed_drives.read().await.values().cloned().collect();
+        for failed in failed_drives {
+            let config = failed.config;
+            drives_info.push(DriveInfo {
+                id: config.id.clone(),
+                name: config.name.clone(),
+                instance_url: config.instance_url.clone(),
+                sync_path: config.sync_path.to_string_lossy().to_string(),
+                icon_path: config.icon_path.clone(),
+                remote_path: config.remote_path.clone(),
+                raw_icon_path: config.raw_icon_path.clone(),
+                enabled: config.enabled,
+                user_id: config.user_id.clone(),
+                sync_mode: match config.sync_mode {
+                    DriveSyncMode::OnDemand => "on_demand".to_string(),
+                    DriveSyncMode::Full => "full".to_string(),
+                },
+                status: DriveInfoStatus::Failed,
+                error: Some(failed.error),
+                capacity: None,
                 alternate_urls: config.alternate_urls.clone(),
                 routing_mode: config.routing_mode,
                 accent_color: config.accent_color.clone(),
@@ -931,5 +1107,120 @@ impl DriveManager {
                 0
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inventory::MetadataEntry;
+    use tempfile::TempDir;
+    use uuid::Uuid;
+
+    fn test_manager(config_dir: PathBuf, inventory: Arc<InventoryDb>) -> DriveManager {
+        let (command_tx, command_rx) = mpsc::unbounded_channel();
+        DriveManager {
+            drives: Arc::new(RwLock::new(HashMap::new())),
+            failed_drives: Arc::new(RwLock::new(HashMap::new())),
+            config_dir,
+            inventory,
+            command_tx,
+            command_rx: Arc::new(Mutex::new(Some(command_rx))),
+            processor_handle: Arc::new(Mutex::new(None)),
+            event_broadcaster: Arc::new(EventBroadcaster::new(8)),
+            persist_lock: Mutex::new(()),
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn load_retains_failed_drive_config_and_inventory() {
+        let temp = TempDir::new().unwrap();
+        let config_dir = temp.path().join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        let inventory =
+            Arc::new(InventoryDb::with_path(temp.path().join("meta.db")).unwrap());
+        let drive_id = Uuid::new_v4().to_string();
+
+        // A regular file at sync_path makes Mount::start fail deterministically
+        // without touching the network or FUSE.
+        let obstacle = temp.path().join("not-a-directory");
+        fs::write(&obstacle, b"x").unwrap();
+        let icon = temp.path().join("icon.ico");
+        fs::write(&icon, b"ico").unwrap();
+
+        let config = DriveConfig {
+            id: drive_id.clone(),
+            name: "Broken".to_string(),
+            instance_url: "https://example.com".to_string(),
+            remote_path: "my:///".to_string(),
+            credentials: Credentials::default(),
+            sync_path: obstacle,
+            icon_path: Some(icon.to_string_lossy().to_string()),
+            raw_icon_path: None,
+            enabled: true,
+            user_id: "user".to_string(),
+            sync_mode: DriveSyncMode::Full,
+            sync_root_id: None,
+            package_identity_registered: false,
+            ignore_patterns: vec![],
+            alternate_urls: vec![],
+            routing_mode: RoutingMode::Auto,
+            pinned_instance_id: None,
+            accent_color: None,
+            active_endpoint: None,
+            route_kind: String::new(),
+            active_rtt_ms: None,
+            extra: HashMap::new(),
+        };
+        let state = DriveState {
+            drives: vec![config],
+        };
+        fs::write(
+            config_dir.join("drives.json"),
+            serde_json::to_string_pretty(&state).unwrap(),
+        )
+        .unwrap();
+
+        let drive_uuid: Uuid = drive_id.parse().unwrap();
+        inventory
+            .upsert(&MetadataEntry::new(drive_uuid, "/some/path", false))
+            .unwrap();
+
+        let manager = test_manager(config_dir.clone(), inventory.clone());
+        manager.load().await.unwrap();
+
+        let info = manager.get_drives_info().await.unwrap();
+        assert_eq!(info.len(), 1);
+        assert!(matches!(info[0].status, DriveInfoStatus::Failed));
+        assert!(info[0].error.as_deref().is_some_and(|e| !e.is_empty()));
+        assert!(!manager.is_empty().await);
+        assert_eq!(manager.list_drives().await.len(), 1);
+
+        let saved: DriveState = serde_json::from_str(
+            &fs::read_to_string(config_dir.join("drives.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved.drives.len(), 1);
+        assert_eq!(saved.drives[0].id, drive_id);
+        assert!(inventory.list_drive_ids().unwrap().contains(&drive_id));
+
+        // A failed retry keeps the drive configured.
+        assert!(manager.retry_drive(&drive_id).await.is_err());
+        let info = manager.get_drives_info().await.unwrap();
+        assert_eq!(info.len(), 1);
+        assert!(matches!(info[0].status, DriveInfoStatus::Failed));
+        assert_eq!(manager.list_drives().await.len(), 1);
+
+        // Removing the failed drive clears its inventory and persisted config.
+        assert!(manager.remove_drive(&drive_id).await.unwrap().is_some());
+        assert!(manager.is_empty().await);
+        assert!(inventory.list_drive_ids().unwrap().is_empty());
+        manager.persist().await.unwrap();
+        let saved: DriveState = serde_json::from_str(
+            &fs::read_to_string(config_dir.join("drives.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(saved.drives.is_empty());
     }
 }

@@ -224,21 +224,24 @@ pub async fn remove_drive(
 
 /// Manually reconnect a drive: restart its remote event listener with a
 /// fresh retry backoff and trigger a full sync. Recovers drives stuck in
-/// the long-retry wait after repeated connection failures.
+/// the long-retry wait after repeated connection failures. For a drive that
+/// failed to start at load time, retries mounting it from its saved config.
 #[tauri::command]
 pub async fn reconnect_drive(
     state: State<'_, AppStateHandle>,
     drive_id: String,
 ) -> CommandResult<()> {
     let app_state = state.require().await?;
-    let mount = app_state
+    if let Some(mount) = app_state.drive_manager.get_drive(&drive_id).await {
+        return mount
+            .command_tx
+            .send(cloudreve_sync::drive::commands::MountCommand::Reconnect)
+            .map_err(|e| e.to_string());
+    }
+    app_state
         .drive_manager
-        .get_drive(&drive_id)
+        .retry_drive(&drive_id)
         .await
-        .ok_or_else(|| "Drive not found".to_string())?;
-    mount
-        .command_tx
-        .send(cloudreve_sync::drive::commands::MountCommand::Reconnect)
         .map_err(|e| e.to_string())
 }
 

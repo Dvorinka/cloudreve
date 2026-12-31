@@ -55,6 +55,7 @@ interface DriveInfoResponse {
   user_id: string;
   sync_mode?: string;
   status: string;
+  error?: string | null;
   capacity?: {
     total: number;
     used: number;
@@ -99,6 +100,7 @@ export default function DrivesSection() {
   const [endpointTesting, setEndpointTesting] = useState(false);
   const [endpointSaving, setEndpointSaving] = useState(false);
   const [endpointError, setEndpointError] = useState<string | null>(null);
+  const [reconnectingId, setReconnectingId] = useState<string | null>(null);
 
   const fetchDrives = useCallback(async () => {
     if (isFetchingRef.current) return;
@@ -162,11 +164,14 @@ export default function DrivesSection() {
   };
 
   const handleReconnect = async (drive: DriveInfo) => {
+    setReconnectingId(drive.id);
     try {
       await invoke("reconnect_drive", { driveId: drive.id });
-      fetchDrives();
+      await fetchDrives();
     } catch (error) {
       setError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setReconnectingId(null);
     }
   };
 
@@ -326,6 +331,7 @@ export default function DrivesSection() {
       case "shell_integration_degraded":
         return "#ff9800"; // orange
       case "credential_expired":
+      case "failed":
         return "#f44336"; // red
       default:
         return "#9e9e9e"; // grey
@@ -347,6 +353,8 @@ export default function DrivesSection() {
         return t("settings.driveStatus.shellIntegrationDegraded");
       case "credential_expired":
         return t("settings.driveStatus.credentialExpired");
+      case "failed":
+        return t("settings.driveStatus.failed");
       default:
         return status;
     }
@@ -608,6 +616,17 @@ export default function DrivesSection() {
                         </Box>
                       </Tooltip>
 
+                      {/* Startup Failure */}
+                      {drive.error && (
+                        <Typography
+                          variant="caption"
+                          color="error.main"
+                          sx={{ display: "block", mb: 1, wordBreak: "break-word" }}
+                        >
+                          {drive.error}
+                        </Typography>
+                      )}
+
                       {/* Storage Usage */}
                       {drive.capacity && (
                         <Box sx={{ mb: 0.5 }}>
@@ -661,8 +680,20 @@ export default function DrivesSection() {
                         size="small"
                         startIcon={<SyncRounded />}
                         onClick={() => handleReconnect(drive)}
+                        disabled={reconnectingId === drive.id}
                       >
                         {t("settings.reconnect")}
+                      </SecondaryButton>
+                    )}
+
+                    {drive.status === "failed" && (
+                      <SecondaryButton
+                        size="small"
+                        startIcon={<RefreshRounded />}
+                        onClick={() => handleReconnect(drive)}
+                        disabled={reconnectingId === drive.id}
+                      >
+                        {t("settings.retry", "Retry")}
                       </SecondaryButton>
                     )}
 

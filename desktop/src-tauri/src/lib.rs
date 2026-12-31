@@ -438,8 +438,13 @@ fn spawn_event_bridge(app_handle: AppHandle, event_broadcaster: &EventBroadcaste
     });
 }
 
+static SHUTDOWN_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Perform graceful shutdown
 async fn shutdown() {
+    if SHUTDOWN_STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     tracing::info!(target: "main", "Initiating shutdown...");
 
     if let Some(state) = APP_STATE.get() {
@@ -666,6 +671,29 @@ pub fn run() {
             // Manage the handle synchronously before any UI command runs so Tauri
             // never rejects invocations with "state not managed" during startup.
             app.manage(AppStateHandle);
+
+            // Linux/macOS terminate the process on SIGTERM unless handled.
+            // Shut down drives first so FUSE sessions unmount cleanly instead
+            // of leaving stale mounts behind for the next start.
+            #[cfg(unix)]
+            {
+                let signal_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    use tokio::signal::unix::{SignalKind, signal};
+                    let mut sigterm = match signal(SignalKind::terminate()) {
+                        Ok(signal) => signal,
+                        Err(e) => {
+                            tracing::warn!(target: "main", error = %e, "Failed to install SIGTERM handler");
+                            return;
+                        }
+                    };
+                    if sigterm.recv().await.is_some() {
+                        tracing::info!(target: "main", "Received SIGTERM, shutting down");
+                        shutdown().await;
+                        signal_handle.exit(0);
+                    }
+                });
+            }
 
             // Spawn async setup task - this runs in the background
             // while the app continues to start

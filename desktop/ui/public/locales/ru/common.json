@@ -102,6 +102,7 @@
     "hideTrayIcon": "Скрыть значок в трее",
     "hideTrayIconDescription": "Работать в фоне без значка в системном трее",
     "reconnect": "Переподключить",
+    "retry": "Повторить",
     "storage": "Хранилище",
     "openFolder": "Открыть папку",
     "openSite": "Открыть сайт",
@@ -119,7 +120,8 @@
       "active": "Активен",
       "eventPushLost": "Потеряна связь с push-событиями",
       "shellIntegrationDegraded": "Интеграция с файловым менеджером нарушена",
-      "credentialExpired": "Учётные данные истекли"
+      "credentialExpired": "Учётные данные истекли",
+      "failed": "Не удалось запустить"
     }
   },
   "about": {

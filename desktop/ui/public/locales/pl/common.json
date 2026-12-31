@@ -102,6 +102,7 @@
     "hideTrayIcon": "Ukryj ikonę w zasobniku",
     "hideTrayIconDescription": "Działaj w tle bez ikony w zasobniku systemowym",
     "reconnect": "Połącz ponownie",
+    "retry": "Ponów",
     "storage": "Pamięć",
     "openFolder": "Otwórz folder",
     "openSite": "Otwórz witrynę",
@@ -119,7 +120,8 @@
       "active": "Aktywny",
       "eventPushLost": "Utracono połączenie z powiadomieniami w czasie rzeczywistym",
       "shellIntegrationDegraded": "Integracja z menedżerem plików ograniczona",
-      "credentialExpired": "Dane uwierzytelniające wygasły"
+      "credentialExpired": "Dane uwierzytelniające wygasły",
+      "failed": "Nie udało się uruchomić"
     }
   },
   "about": {
