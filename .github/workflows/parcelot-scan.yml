@@ -10,8 +10,6 @@ on:
 
 permissions:
   contents: read
-  security-events: write
-  actions: read
 
 concurrency:
   group: parcelot-scan-${{ github.ref }}
@@ -32,7 +30,6 @@ jobs:
           token: ${{ secrets.PARCELOT_TOKEN || secrets.HEXU_TOKEN }}
           sarif: .cache/parcelot.sarif
           sbom: .cache/parcelot.cdx.json
-          upload-sarif: true
       - name: Upload Parcelot scan artifacts
         if: always()
         uses: actions/upload-artifact@v6
