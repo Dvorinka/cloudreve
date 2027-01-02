@@ -1,6 +1,6 @@
 [package]
 name = "cloudreve-desktop"
-version = "0.3.32"
+version = "0.3.33"
 description = "Cloudreve Desktop Sync Client"
 authors = ["cloudreve"]
 license = ""
