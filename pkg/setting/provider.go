@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/cloudreve/Cloudreve/v4/inventory"
 	"github.com/cloudreve/Cloudreve/v4/inventory/types"
@@ -1054,11 +1055,9 @@ func (s *settingProvider) SSO(ctx context.Context) *SSO {
 	// admin cannot break the flow by removing "openid".
 	scopes := map[string]bool{"openid": true, "profile": true, "email": true}
 	for _, extra := range strings.FieldsFunc(s.getString(ctx, "sso_scopes", ""), func(r rune) bool {
-		return r == ',' || r == ';' || r == ' '
+		return r == ',' || r == ';' || unicode.IsSpace(r)
 	}) {
-		if extra = strings.TrimSpace(extra); extra != "" {
-			scopes[extra] = true
-		}
+		scopes[extra] = true
 	}
 	scopeList := make([]string, 0, len(scopes))
 	for sc := range scopes {
