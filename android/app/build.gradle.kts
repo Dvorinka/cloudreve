@@ -15,8 +15,8 @@ android {
         applicationId = "com.tdvorak.cloudreve"
         minSdk = 28
         targetSdk = 36
-        versionCode = versionCodeOverride.orNull?.toIntOrNull() ?: 4230320
-        versionName = versionNameOverride.orNull ?: "4.23.32"
+        versionCode = versionCodeOverride.orNull?.toIntOrNull() ?: 4230330
+        versionName = versionNameOverride.orNull ?: "4.23.33"
     }
 
     signingConfigs {
