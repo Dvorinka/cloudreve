@@ -2,6 +2,7 @@ package setting
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/cloudreve/Cloudreve/v4/ent"
@@ -253,6 +254,29 @@ func TestExplorerDefaultsValidation(t *testing.T) {
 		"default_share_order_direction":    "sideways",
 	})
 	require.Equal(t, &ExplorerDefaults{}, p.ExplorerDefaults(ctx))
+}
+
+func TestSSOScopes(t *testing.T) {
+	cases := []struct {
+		name   string
+		extras string
+		want   string
+	}{
+		{"blank extras keep base scopes only", "", "email openid profile"},
+		{"whitespace-only extras keep base scopes only", " \t\n ", "email openid profile"},
+		{"comma list ignores empty entries", "groups, ,roles,,", "email groups openid profile roles"},
+		{"mixed separators split extras", "groups\nroles\tcustom;extra", "custom email extra groups openid profile roles"},
+		{"duplicates and base scopes are collapsed", "openid, groups, groups, profile", "email groups openid profile"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewProvider(stubAdapter{"sso_scopes": tc.extras})
+			got := p.SSO(context.Background()).Scopes
+			require.Equal(t, tc.want, got)
+			require.False(t, strings.HasSuffix(got, " "))
+		})
+	}
 }
 
 func hostContext(host string) context.Context {
